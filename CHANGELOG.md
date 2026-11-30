@@ -7,8 +7,11 @@ Changes in each JOLT release. Details are in the pull requests linked from each 
 ### Added
 - `finetune --select` chooses which model `detect_2d` uses (default: the average of the last epochs).
 - `jolt import --warp_settings` records the WarpTools settings file of the tomograms.
+- `jolt import --xf_path` or `--xml_path` chooses the starting alignment; with `--xml_path` it is read from the Warp
+  XMLs (e.g. after Warp, M or MissAlignment).
 
 ### Changed
+- `jolt import --xml_path` now also takes the alignment from those XMLs (it used to locate them only).
 - New `finetune` defaults for better recall (12 x 1000 steps, 64 units, learning rate 2e-4), and training
   is faster on densely labeled data.
 

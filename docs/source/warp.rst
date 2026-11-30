@@ -14,6 +14,21 @@ exactly one, or several that agree on these values. Pass the same settings file 
 and ``ts_export_particles``. JOLT only reads it and never changes it. A project imported without it can pass
 ``--warp_settings`` to ``joint_optimize``, which records it.
 
+Which alignment JOLT starts from
+--------------------------------
+
+By default ``jolt import`` uses the ``.xf`` in each tilt-series folder, and stops if one is missing. To choose the
+alignment yourself, give **one** of:
+
+* ``--xf_path "<pattern>/{ts}.xf"``: these IMOD ``.xf`` files.
+* ``--xml_path <folder of Warp XMLs>``: the alignment stored in the Warp XMLs (rotation and shifts per tilt), for
+  every tilt series, e.g. after aligning in Warp, M or MissAlignment. JOLT writes it to
+  ``<project>/alignments/<TS>_jolt_input.xf`` (and the XML's tilt angles to ``<TS>_jolt_input.tlt`` when there is
+  no ``.tlt``). Deformation grids and other corrections in the XML are not used; ``import`` says when an XML has
+  them. An XML that holds no alignment (every shift 0) is refused.
+
+``import`` prints which alignment it used, and ``jolt.yaml`` records it for every tilt series.
+
 1. Import the refined alignment
 -------------------------------
 

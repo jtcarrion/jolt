@@ -32,8 +32,10 @@ class TiltSeries:
         Warp ``.xml`` file.
     raw_stack : Path
         Raw (unaligned) tilt stack ``.st``.
-    xf, tlt : Path
-        IMOD alignment and tilt-angle files.
+    xf, tlt : Path or None
+        IMOD alignment and tilt-angle files. ``xf`` is ``None`` when the alignment is read from the Warp XML
+        (``alignment_source == "xml"``, see ``xml_alignment``); ``tlt`` is ``None`` when the tilt angles come from
+        the XML too.
     aligned_stack : Path or None
         Aligned stack (``<name>_ali.mrc``) if present.
     raw_dims_xy : tuple of int
@@ -49,13 +51,18 @@ class TiltSeries:
         ignores their picks. Empty when every stack image is used.
     warnings : list of str
         Non-fatal inconsistencies found while checking.
+    alignment_source : str
+        ``"xf"`` (an IMOD ``.xf`` file) or ``"xml"`` (the Warp XML's global alignment).
+    xml_alignment : list of dict or None
+        With ``alignment_source == "xml"``: one ``.xf`` row per stack image (``A11 A12 A21 A22 DX DY``), from
+        :func:`xml_global_alignment`.
     """
 
     name: str
     xml: Path
     raw_stack: Path
-    xf: Path
-    tlt: Path
+    xf: Path | None
+    tlt: Path | None
     aligned_stack: Path | None
     raw_dims_xy: tuple[int, int]
     n_tilts: int
@@ -63,6 +70,13 @@ class TiltSeries:
     tilt_angles: list[float]
     deselected_tilts: list[int] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    alignment_source: str = "xf"
+    xml_alignment: list[dict] | None = None
+
+
+#: Where ``jolt import`` takes the alignment from: ``auto`` (the ``.xf`` in each tilt-series folder), ``xf``
+#: (``--xf_path``) or ``xml`` (``--xml_path``: the Warp XMLs).
+ALIGNMENT_MODES = ("auto", "xf", "xml")
 
 
 def default_paths(warp_dir: str | PathLike) -> tuple[Path, Path]:
@@ -137,39 +151,194 @@ def deselected_stack_tilts(
     )
 
 
-def check_tilt_series(name: str, xml_path: Path, tiltstack_path: Path) -> TiltSeries:
+def stack_to_xml_indices(
+    name: str, xml_name: str, stack_angles: list[float], xml_angles: np.ndarray, use_tilt: np.ndarray
+) -> np.ndarray:
+    """Index of the Warp XML entry of each stack image (same two layouts as :func:`deselected_stack_tilts`).
+
+    The XML lists every stack image in stack order, or the stack holds only the used tilts. Entries are matched by
+    angle when the orders differ; an ambiguous match is an error.
+
+    Raises
+    ------
+    ValueError
+        If the stack images cannot be matched to XML entries one to one within ``ANGLE_TOLERANCE_DEG``.
+    """
+    angles = np.asarray(stack_angles, dtype=float)
+    xml_angles = np.asarray(xml_angles, dtype=float)
+    nz = len(angles)
+    if len(xml_angles) == nz:
+        candidates = np.arange(nz)
+    elif int(use_tilt.sum()) == nz:
+        candidates = np.flatnonzero(use_tilt)
+    else:
+        raise ValueError(
+            f"{name}: {xml_name} lists {len(xml_angles)} tilts ({int(use_tilt.sum())} used, UseTilt) but the stack "
+            f"has {nz} images"
+        )
+    if nz and float(np.max(np.abs(xml_angles[candidates] - angles))) <= ANGLE_TOLERANCE_DEG:
+        return candidates
+    nearest = np.array([candidates[int(np.argmin(np.abs(xml_angles[candidates] - a)))] for a in angles], dtype=int)
+    if len(set(nearest.tolist())) != nz or float(np.max(np.abs(xml_angles[nearest] - angles))) > ANGLE_TOLERANCE_DEG:
+        raise ValueError(
+            f"{name}: the tilt angles of {xml_name} do not match the stack's within {ANGLE_TOLERANCE_DEG} deg, so its "
+            "alignment cannot be assigned to the stack images"
+        )
+    return nearest
+
+
+def xml_global_alignment(
+    name: str, xml_ts, xml_name: str, stack_angles: list[float], stack_pixel_size: float
+) -> tuple[list[dict], list[str]]:
+    """Return the global alignment of a Warp tilt-series XML as IMOD ``.xf`` rows, one per stack image, in stack order.
+
+    Inverse of WarpTools ``ts_import_alignments`` (``TiltSeries.ImportAlignments.cs``), which stores an ``.xf`` row
+    as ``AxisAngle`` (its in-plane rotation) and ``AxisOffset = R^T (-DX, -DY) * pixel size`` (Angstrom). Here
+    ``R = [[cos a, sin a], [-sin a, cos a]]`` with ``a = AxisAngle`` and ``(DX, DY) = -R AxisOffset / pixel size``,
+    with the tilt-stack pixel size. Checked on real data: EMPIAR-10499 (descending stack) and bmp6 give back their
+    ``.xf`` to 2e-9 in the matrix and 0.0001 px in the shifts. A scale or skew in the original ``.xf`` is not kept
+    by Warp, so it is not recovered.
+
+    Only the global alignment is read. Geometry Warp, M or MissAlignment store elsewhere in the XML (deformation
+    grids, per-tilt angle corrections, magnification correction) is not used; a warning lists what is present.
+
+    Returns
+    -------
+    rows : list of dict
+        ``A11 A12 A21 A22 DX DY`` per stack image.
+    warnings : list of str
+        Geometry in the XML that is not used.
+
+    Raises
+    ------
+    ValueError
+        If the XML holds no alignment (every ``AxisOffset`` is 0, e.g. a tilt series never aligned in Warp), its
+        angles are inverted (``AreAnglesInverted``, not supported), or its entries cannot be matched to the stack.
+    """
+    offset = np.c_[np.asarray(xml_ts.axis_offset_x, dtype=float), np.asarray(xml_ts.axis_offset_y, dtype=float)]
+    if not np.any(np.abs(offset) > 1e-6):
+        raise ValueError(
+            f"{name}: {xml_name} holds no alignment (every AxisOffset is 0; the tilt series was probably never "
+            "aligned in Warp). Align it first, or pass --xf_path"
+        )
+    if str(xml_ts.attributes.get("AreAnglesInverted", "False")).strip().lower() == "true":
+        raise ValueError(f"{name}: {xml_name} has AreAnglesInverted = True, which jolt does not support")
+    use_tilt = np.asarray(xml_ts.use_tilt, dtype=bool)
+    idx = stack_to_xml_indices(name, xml_name, stack_angles, np.asarray(xml_ts.angles, dtype=float), use_tilt)
+    theta = np.deg2rad(np.asarray(xml_ts.axis_angle, dtype=float)[idx])
+    c, s = np.cos(theta), np.sin(theta)
+    off = offset[idx]
+    dx = -(c * off[:, 0] + s * off[:, 1]) / float(stack_pixel_size)
+    dy = -(-s * off[:, 0] + c * off[:, 1]) / float(stack_pixel_size)
+    rows = [
+        {"A11": float(ci), "A12": float(si), "A21": float(-si), "A22": float(ci), "DX": float(x), "DY": float(y)}
+        for ci, si, x, y in zip(c, s, dx, dy, strict=True)
+    ]
+    ignored = []
+    for label, keys in (
+        ("deformation grids (GridMovementX/Y)", ("GridMovementX", "GridMovementY")),
+        ("per-tilt angle corrections (GridAngleX/Y/Z)", ("GridAngleX", "GridAngleY", "GridAngleZ")),
+        ("volume warps (GridVolumeWarpX/Y/Z)", ("GridVolumeWarpX", "GridVolumeWarpY", "GridVolumeWarpZ")),
+    ):
+        grids = getattr(xml_ts, "grids", {}) or {}
+        if any(k in grids and np.any(np.abs(np.asarray(grids[k].values, dtype=float)) > 1e-6) for k in keys):
+            ignored.append(label)
+    mag = xml_ts.attributes.get("MagnificationCorrection")
+    if mag is not None:
+        try:
+            values = np.array([float(v) for v in str(mag).split(",")])
+            if values.size == 4 and np.max(np.abs(values - np.array([1.0, 0.0, 0.0, 1.0]))) > 1e-6:
+                ignored.append("magnification correction")
+        except ValueError:
+            ignored.append("magnification correction (unreadable)")
+    warnings = []
+    if ignored:
+        warnings.append(
+            f"{name}: {xml_name} also holds {', '.join(ignored)}; jolt uses only its global alignment (rotation and "
+            "shifts per tilt)"
+        )
+    return rows, warnings
+
+
+def check_tilt_series(
+    name: str, xml_path: Path, tiltstack_path: Path, alignment: str = "auto", xf_path: str | None = None
+) -> TiltSeries:
     """Find and cross-check the files of one tilt series.
+
+    Parameters
+    ----------
+    alignment : {"auto", "xf", "xml"}
+        Where the alignment comes from (see ``ALIGNMENT_MODES``). ``auto``: ``<name>.xf`` (or ``<name>_fid.xf``) in
+        the tilt-series folder. ``xf``: ``xf_path``. ``xml``: the global alignment of the Warp XML
+        (:func:`xml_global_alignment`); the ``.tlt`` is used if present, otherwise the XML's tilt angles.
+    xf_path : str, optional
+        With ``alignment == "xf"``: the ``.xf`` file of this tilt series.
 
     Raises
     ------
     FileNotFoundError
         If a required file is missing.
     ValueError
-        If the stack, ``.tlt``, ``.xf`` and ``.xml`` disagree on the number of tilts.
+        If the stack, ``.tlt``, ``.xf`` and ``.xml`` disagree on the number of tilts, or the XML holds no alignment.
     """
     import warpxmlfile
 
+    if alignment not in ALIGNMENT_MODES:
+        raise ValueError(f"unknown alignment mode {alignment!r}; expected one of {ALIGNMENT_MODES}")
     folder = tiltstack_path / name
     xml = xml_path / f"{name}.xml"
     raw_stack = _first_existing(folder, [f"{name}.st"])
-    xf = _first_existing(folder, [f"{name}.xf", f"{name}_fid.xf"])
     tlt = _first_existing(folder, [f"{name}.tlt", f"{name}_fid.tlt", f"{name}.rawtlt"])
-    missing = [label for label, path in (("raw stack .st", raw_stack), (".xf", xf), (".tlt", tlt)) if path is None]
+    if alignment == "auto":
+        xf = _first_existing(folder, [f"{name}.xf", f"{name}_fid.xf"])
+        if xf is None:
+            raise FileNotFoundError(
+                f"{name}: No .xf found in {folder}. Pass in --xf_path or --xml_path for current alignments"
+            )
+    elif alignment == "xf":
+        xf = Path(xf_path) if xf_path else None
+        if xf is None or not xf.is_file() or xf.stat().st_size == 0:
+            raise FileNotFoundError(f"{name}: --xf_path file not found or empty: {xf}")
+    else:
+        xf = None
+    missing = [label for label, path in (("raw stack .st", raw_stack),) if path is None]
+    if tlt is None and alignment != "xml":
+        missing.append(".tlt")
     if missing or not xml.is_file():
         missing += [] if xml.is_file() else [".xml"]
         raise FileNotFoundError(f"{name}: missing {', '.join(missing)} (looked in {folder} and {xml_path})")
     aligned_stack = _first_existing(folder, [f"{name}_ali.mrc"])
 
     nx, ny, nz = read_header_dims(raw_stack)
-    angles = read_tlt(tlt)
-    read_xf(xf, angles)  # raises if the row count differs from the angle count
+    pixel_size = read_pixel_size(raw_stack)
+    xml_ts = warpxmlfile.read(xml)
+    xml_angles = np.asarray(xml_ts.angles, dtype=float)
+    use_tilt = np.asarray(xml_ts.use_tilt, dtype=bool)
+    warnings: list[str] = []
+    if tlt is not None:
+        angles = read_tlt(tlt)
+    elif len(xml_angles) == nz:
+        angles = [float(a) for a in xml_angles]
+        warnings.append(f"{name}: no .tlt in {folder}; tilt angles taken from {xml.name}")
+    elif int(use_tilt.sum()) == nz:
+        angles = [float(a) for a in xml_angles[use_tilt]]
+        warnings.append(f"{name}: no .tlt in {folder}; tilt angles taken from {xml.name} (its used tilts)")
+    else:
+        raise ValueError(
+            f"{name}: no .tlt in {folder}, and {xml.name} lists {len(xml_angles)} tilts ({int(use_tilt.sum())} used) "
+            f"for a stack of {nz} images"
+        )
     if nz != len(angles):
         raise ValueError(f"{name}: {raw_stack.name} has {nz} images but {tlt.name} has {len(angles)} angles")
+    xml_rows = None
+    if xf is not None:
+        read_xf(xf, angles)  # raises if the row count differs from the angle count
+    else:
+        xml_rows, xml_warnings = xml_global_alignment(name, xml_ts, xml.name, angles, pixel_size)
+        warnings += xml_warnings
 
-    xml_ts = warpxmlfile.read(xml)
-    deselected, warnings = deselected_stack_tilts(
-        name, xml.name, angles, np.asarray(xml_ts.angles, dtype=float), np.asarray(xml_ts.use_tilt, dtype=bool)
-    )
+    deselected, deselect_warnings = deselected_stack_tilts(name, xml.name, angles, xml_angles, use_tilt)
+    warnings += deselect_warnings
     if aligned_stack is not None:
         anx, any_, anz = read_header_dims(aligned_stack)
         if anz != nz:
@@ -184,10 +353,12 @@ def check_tilt_series(name: str, xml_path: Path, tiltstack_path: Path) -> TiltSe
         aligned_stack=aligned_stack,
         raw_dims_xy=(nx, ny),
         n_tilts=nz,
-        pixel_size=read_pixel_size(raw_stack),
+        pixel_size=pixel_size,
         tilt_angles=angles,
         deselected_tilts=deselected,
         warnings=warnings,
+        alignment_source="xml" if xf is None else "xf",
+        xml_alignment=xml_rows,
     )
 
 
@@ -196,6 +367,8 @@ def discover(
     xml_path: str | PathLike | None = None,
     tiltstack_path: str | PathLike | None = None,
     names: list[str] | None = None,
+    alignment: str = "auto",
+    xf_pattern: str | None = None,
 ) -> list[TiltSeries]:
     """Find and check every tilt series of a WarpTools project.
 
@@ -207,6 +380,11 @@ def discover(
         Overrides for ``<warp_dir>/warp_tiltseries`` and ``<warp_dir>/warp_tiltseries/tiltstack``.
     names : list of str, optional
         Only these tilt series (each must exist).
+    alignment : {"auto", "xf", "xml"}
+        Alignment source for every tilt series (see :func:`check_tilt_series`).
+    xf_pattern : str, optional
+        With ``alignment == "xf"``: path pattern of the ``.xf`` files, ``{ts}`` replaced by the tilt-series name;
+        relative paths are relative to ``warp_dir``.
 
     Returns
     -------
@@ -229,10 +407,16 @@ def discover(
         found = [n for n in found if n in set(names)]
     if not found:
         raise FileNotFoundError(f"no tilt series with both a .xml in {xml_path} and a folder in {tiltstack_path}")
+    if alignment == "xf" and not xf_pattern:
+        raise ValueError("alignment 'xf' needs an xf_pattern")
     result, errors = [], []
     for name in found:
+        xf_path = None
+        if xf_pattern:
+            candidate = Path(xf_pattern.replace("{ts}", name))
+            xf_path = str(candidate if candidate.is_absolute() else Path(warp_dir) / candidate)
         try:
-            result.append(check_tilt_series(name, xml_path, tiltstack_path))
+            result.append(check_tilt_series(name, xml_path, tiltstack_path, alignment=alignment, xf_path=xf_path))
         except (FileNotFoundError, ValueError) as exc:
             errors.append(str(exc))
     if errors:
