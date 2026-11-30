@@ -64,17 +64,49 @@ def test_unaligned_xml_is_refused():
         warp.xml_global_alignment("TS_1", _xml(np.zeros((5, 2))), "TS_1.xml", ANGLES, PIXEL)
 
 
-def test_inverted_angles_are_refused():
-    with pytest.raises(ValueError, match="AreAnglesInverted"):
-        warp.xml_global_alignment(
-            "TS_1", _xml(_warp_offsets(_xf_rows()), {"AreAnglesInverted": "True"}), "TS_1.xml", ANGLES, PIXEL
-        )
+def test_defocus_hand_flag_does_not_change_the_alignment():
+    """AreAnglesInverted (ts_defocus_hand) changes only Warp's defocus, never a 2D position."""
+    rows = _xf_rows()
+    plain, _ = warp.xml_global_alignment("TS_1", _xml(_warp_offsets(rows)), "TS_1.xml", ANGLES, PIXEL)
+    flipped, _ = warp.xml_global_alignment(
+        "TS_1", _xml(_warp_offsets(rows), {"AreAnglesInverted": "True"}), "TS_1.xml", ANGLES, PIXEL
+    )
+    assert flipped == plain
 
 
-def test_geometry_outside_the_global_alignment_is_reported():
+def test_local_grids_are_reported_but_orientation_only_terms_are_not():
+    """Warp's projection uses GridMovementX/Y; GridAngleX/Y/Z and MagnificationCorrection do not move positions."""
+    import warpxmlfile
+
     xml = _xml(_warp_offsets(_xf_rows()), {"MagnificationCorrection": "0.998, -0.0005, -0.0015, 1.003"})
+    xml.grids = {"GridAngleX": warpxmlfile.Grid(values=np.full((5, 1, 1), 2.0, np.float32), margins=(0, 0, 0))}
     _, warnings = warp.xml_global_alignment("TS_1", xml, "TS_1.xml", ANGLES, PIXEL)
-    assert len(warnings) == 1 and "magnification correction" in warnings[0]
+    assert warnings == []
+    movement = np.zeros((5, 3, 3), np.float32)
+    movement[1, 1, 1] = 4.0
+    xml.grids["GridMovementX"] = warpxmlfile.Grid(values=movement, margins=(0, 0, 0))
+    _, warnings = warp.xml_global_alignment("TS_1", xml, "TS_1.xml", ANGLES, PIXEL)
+    assert len(warnings) == 1 and "GridMovementX/Y" in warnings[0] and "GridAngle" not in warnings[0]
+
+
+def test_level_angles_do_not_change_the_alignment():
+    """Leveling rotates the specimen rigidly; the output frame applies it, the 2D alignment is the same."""
+    rows = _xf_rows()
+    plain, _ = warp.xml_global_alignment("TS_1", _xml(_warp_offsets(rows)), "TS_1.xml", ANGLES, PIXEL)
+    leveled, _ = warp.xml_global_alignment(
+        "TS_1", _xml(_warp_offsets(rows), {"LevelAngleX": "1.5", "LevelAngleY": "-0.8"}), "TS_1.xml", ANGLES, PIXEL
+    )
+    assert leveled == plain
+
+
+def test_level_angles_are_read_from_the_xml(tmp_path):
+    import warpxmlfile
+
+    xml = _xml(_warp_offsets(_xf_rows()), {"LevelAngleX": "1.5", "LevelAngleY": "-0.8"})
+    warpxmlfile.write(xml, tmp_path / "TS_1.xml")
+    assert warp.level_angles(tmp_path / "TS_1.xml") == (1.5, -0.8)
+    warpxmlfile.write(_xml(_warp_offsets(_xf_rows())), tmp_path / "TS_2.xml")
+    assert warp.level_angles(tmp_path / "TS_2.xml") == (0.0, 0.0)
 
 
 def _project(root, with_xf=True, with_tlt=True):

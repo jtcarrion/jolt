@@ -98,8 +98,8 @@ def output_frame_for(
 
     For ``warp``: the volume center from the WarpTools settings (``warp_settings``, a
     :class:`jolt.io.warp.WarpSettings`; required, since Warp itself takes the tomogram size from there and the XML's
-    ``DimensionsAngstrom`` is only a cache), the image scale from the XML's ``ImageDimensionsAngstrom``, and the
-    image rotation from the ``.xf``.
+    ``DimensionsAngstrom`` is only a cache), the image scale from the XML's ``ImageDimensionsAngstrom``, Warp's
+    leveling (``LevelAngleX/Y``) from the XML, and the image rotation from the ``.xf``.
 
     Raises
     ------
@@ -108,13 +108,15 @@ def output_frame_for(
     """
     image_dims = volume_dims = None
     volume_detail = None
+    level = (0.0, 0.0)
     if frame == "warp":
         if warp_settings is None:
             raise ValueError("the warp output frame needs the WarpTools settings (Tomo dimensions and pixel size)")
         if xml:
-            from jolt.io.warp import physical_dimensions
+            from jolt.io.warp import level_angles, physical_dimensions
 
             image_dims, _ = physical_dimensions(xml)
+            level = level_angles(xml)
         volume_dims = warp_settings.volume_angstrom
         volume_detail = (
             f"WarpTools settings {Path(warp_settings.path).name} (Tomo.Dimensions {tuple(warp_settings.tomo_dims_xyz)} "
@@ -131,6 +133,7 @@ def output_frame_for(
         image_rotation_deg=rotation,
         volume_source="settings",
         volume_detail=volume_detail,
+        level_angles_deg=level,
     )
 
 

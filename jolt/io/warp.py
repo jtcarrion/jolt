@@ -199,8 +199,13 @@ def xml_global_alignment(
     ``.xf`` to 2e-9 in the matrix and 0.0001 px in the shifts. A scale or skew in the original ``.xf`` is not kept
     by Warp, so it is not recovered.
 
-    Only the global alignment is read. Geometry Warp, M or MissAlignment store elsewhere in the XML (deformation
-    grids, per-tilt angle corrections, magnification correction) is not used; a warning lists what is present.
+    JOLT has no tomogram, so its 3D positions are right only if this is exactly the inverse of how Warp projects a
+    point into the tilt images (``TiltSeries.GetPositionInAllTilts``). Besides the global alignment read here, that
+    projection uses ``LevelAngleX/Y`` (a rigid rotation of the specimen that moves no 2D position; the ``warp`` output
+    frame applies it, :func:`jolt.geometry.warp_level_matrix`), the local deformation grids ``GridMovementX/Y`` and
+    the volume warps ``GridVolumeWarpX/Y/Z`` (not used yet; a warning lists those present). ``AreAnglesInverted``
+    (the defocus hand) changes only Warp's defocus, and ``GridAngleX/Y/Z`` and ``MagnificationCorrection`` do not enter
+    its tilt-series positions, so they are ignored.
 
     Returns
     -------
@@ -212,8 +217,8 @@ def xml_global_alignment(
     Raises
     ------
     ValueError
-        If the XML holds no alignment (every ``AxisOffset`` is 0, e.g. a tilt series never aligned in Warp), its
-        angles are inverted (``AreAnglesInverted``, not supported), or its entries cannot be matched to the stack.
+        If the XML holds no alignment (every ``AxisOffset`` is 0, e.g. a tilt series never aligned in Warp) or its
+        entries cannot be matched to the stack.
     """
     offset = np.c_[np.asarray(xml_ts.axis_offset_x, dtype=float), np.asarray(xml_ts.axis_offset_y, dtype=float)]
     if not np.any(np.abs(offset) > 1e-6):
@@ -221,8 +226,6 @@ def xml_global_alignment(
             f"{name}: {xml_name} holds no alignment (every AxisOffset is 0; the tilt series was probably never "
             "aligned in Warp). Align it first, or pass --xf_path"
         )
-    if str(xml_ts.attributes.get("AreAnglesInverted", "False")).strip().lower() == "true":
-        raise ValueError(f"{name}: {xml_name} has AreAnglesInverted = True, which jolt does not support")
     use_tilt = np.asarray(xml_ts.use_tilt, dtype=bool)
     idx = stack_to_xml_indices(name, xml_name, stack_angles, np.asarray(xml_ts.angles, dtype=float), use_tilt)
     theta = np.deg2rad(np.asarray(xml_ts.axis_angle, dtype=float)[idx])
@@ -236,26 +239,17 @@ def xml_global_alignment(
     ]
     ignored = []
     for label, keys in (
-        ("deformation grids (GridMovementX/Y)", ("GridMovementX", "GridMovementY")),
-        ("per-tilt angle corrections (GridAngleX/Y/Z)", ("GridAngleX", "GridAngleY", "GridAngleZ")),
+        ("local deformation grids (GridMovementX/Y)", ("GridMovementX", "GridMovementY")),
         ("volume warps (GridVolumeWarpX/Y/Z)", ("GridVolumeWarpX", "GridVolumeWarpY", "GridVolumeWarpZ")),
     ):
         grids = getattr(xml_ts, "grids", {}) or {}
         if any(k in grids and np.any(np.abs(np.asarray(grids[k].values, dtype=float)) > 1e-6) for k in keys):
             ignored.append(label)
-    mag = xml_ts.attributes.get("MagnificationCorrection")
-    if mag is not None:
-        try:
-            values = np.array([float(v) for v in str(mag).split(",")])
-            if values.size == 4 and np.max(np.abs(values - np.array([1.0, 0.0, 0.0, 1.0]))) > 1e-6:
-                ignored.append("magnification correction")
-        except ValueError:
-            ignored.append("magnification correction (unreadable)")
     warnings = []
     if ignored:
         warnings.append(
-            f"{name}: {xml_name} also holds {', '.join(ignored)}; jolt uses only its global alignment (rotation and "
-            "shifts per tilt)"
+            f"{name}: {xml_name} also holds {' and '.join(ignored)}, which Warp applies when it projects; jolt uses "
+            "only the global alignment (rotation and shifts per tilt), so positions can differ where these are large"
         )
     return rows, warnings
 
@@ -422,6 +416,28 @@ def discover(
     if errors:
         raise ValueError(f"{len(errors)} of {len(found)} tilt series failed the checks:\n  " + "\n  ".join(errors))
     return result
+
+
+def level_angles(xml: str | PathLike) -> tuple[float, float]:
+    """``LevelAngleX``, ``LevelAngleY`` of a Warp tilt-series XML in degrees (``(0, 0)`` if absent).
+
+    Set by ``WarpTools ts_autolevel``; see :func:`jolt.geometry.warp_level_matrix`.
+
+    Raises
+    ------
+    ValueError
+        If a value is not a number.
+    """
+    import warpxmlfile
+
+    attributes = warpxmlfile.read(Path(xml)).attributes
+    values = []
+    for key in ("LevelAngleX", "LevelAngleY"):
+        try:
+            values.append(float(attributes.get(key) or 0.0))
+        except ValueError as exc:
+            raise ValueError(f"{xml}: {key} is not a number: {attributes.get(key)!r}") from exc
+    return values[0], values[1]
 
 
 def physical_dimensions(xml: str | PathLike) -> tuple[tuple[float, float] | None, tuple[float, float, float] | None]:
