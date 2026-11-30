@@ -23,6 +23,7 @@ is. Import into a copy of the processing folder to keep the original alignment:
 
 .. code-block:: bash
 
+   mkdir warp_jolt && cp warp_tiltseries/*.xml warp_jolt/
    WarpTools ts_import_alignments --settings warp_tiltseries.settings \
        --input_processing warp_jolt --output_processing warp_jolt \
        --alignments <project>/joint_optimize --alignment_angpix <tilt-stack pixel size>
