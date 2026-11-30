@@ -62,9 +62,9 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         "--warp_settings",
         default=None,
         help="WarpTools .settings file used for ts_reconstruct and ts_export_particles; its Tomo dimensions and "
-        "pixel size set the tomogram center of the warp output frame (default: the tilt-series *.settings in "
-        "--warp_dir, Import.Extension *.tomostar, if there is one or several that agree; frame-series settings are "
-        "skipped)",
+        "pixel size set the tomogram center of the warp output frame. Read only; its path and the values used are "
+        "recorded in jolt.yaml (default: the tilt-series .settings file in --warp_dir, the one that reads .tomostar "
+        "files, if there is one or several that agree; frame-series settings are skipped)",
     )
 
     picks = parser.add_argument_group("Existing 2D picks (skip jolt detect_2d)")

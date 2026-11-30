@@ -74,7 +74,7 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         help="evidence loss: expected distance between a correct pick and the true projected particle center "
         "(pixels), or 'auto' (default) to estimate it per tilt series from the MLESAC hypotheses (Rayleigh "
         "inlier + nearest-neighbor outlier mixture of the nearest-pick distances, bounded to 1.5-6 px, "
-        "falling back to 2.5 px); 2.0-2.9 px measured on CZI DS-10441, 3.1-3.5 px on EMPIAR-13391",
+        "falling back to 2.5 px)",
     )
     optimization.add_argument(
         "--ba_gamma",
@@ -97,9 +97,8 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         default=1,
         help="number of joint-optimization passes (exactly this many). Each pass maps the picks through the current "
         "alignment, re-initializes the 3D particles (MLESAC) and runs bundle adjustment, starting from the alignment "
-        "refined by the previous pass. For misaligned tilt series: on EMPIAR-10499 with 8 px injected errors, 3 passes "
-        "raised recall from 50 to 67 percent. Keep 1 for well-aligned data (extra passes drift slightly); each pass "
-        "costs about one single-pass run time",
+        "refined by the previous pass. Useful for misaligned tilt series; keep 1 for well-aligned data (extra passes "
+        "drift slightly). Each pass costs about one single-pass run time",
     )
     optimization.add_argument(
         "--fiducials",
@@ -130,8 +129,9 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         "--warp_settings",
         default=None,
         help="WarpTools .settings file of the tomograms (the one passed to ts_reconstruct and ts_export_particles); "
-        "needed by --output_frame warp. Default: the one recorded by jolt import, else the tilt-series *.settings in "
-        "the Warp project folder if there is one (or several that agree). A file given here is recorded in jolt.yaml",
+        "needed by --output_frame warp. Default: the one recorded by jolt import, else the tilt-series .settings file "
+        "in the Warp project folder if there is one (or several that agree). Read only; its path and the values used "
+        "are recorded in jolt.yaml",
     )
 
     execution = parser.add_argument_group("Execution")
