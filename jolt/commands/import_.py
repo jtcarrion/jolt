@@ -59,8 +59,8 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         "--xml_path",
         default=None,
         help="directory containing the Warp TS_*.xml files; the alignment is then read from these XMLs (rotation and "
-        "shifts per tilt) for every tilt series. Without it, jolt reads the XMLs in <warp_dir>/warp_tiltseries for "
-        "tilt selection only",
+        "shifts per tilt) for every tilt series. Without it, jolt reads the XMLs in <warp_dir>/warp_tiltseries, but "
+        "not their alignment",
     )
 
     paths = parser.add_argument_group("Path overrides (defaults are derived from --warp_dir)")

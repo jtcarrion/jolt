@@ -20,6 +20,7 @@ Changes in each JOLT release. Details are in the pull requests linked from each 
 ### Fixed
 - Warp output frame: particles were off in z by about half the tomogram when the Warp XML held a placeholder
   thickness (for example after `ts_import_alignments`). The tomogram size now comes from the Warp settings file.
+- Warp output frame: tilt series leveled with `ts_autolevel` are now handled.
 - `--iter` with picks made on the aligned stack applied the alignment correction twice.
 - `finetune` passed Topaz a class prior that was too large.
 

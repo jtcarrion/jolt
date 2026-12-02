@@ -108,7 +108,8 @@ in its own frame and writes particle coordinates in the frame of the tomograms y
     ``X = D_x/2p + (x - N_x/2) / s_x``,  ``Y = D_y/2p + (y - N_y/2) / s_y``,
     ``Z = D_z/2p - (z - (N_z - 1)/2) / s_x``
 
-    (the two image scales are rotated into volume axes by the ``.xf`` in-plane rotation).
+    (the two image scales are rotated into volume axes by the ``.xf`` in-plane rotation). For a tilt series leveled
+    with ``ts_autolevel``, the result is then rotated by the XML's ``LevelAngleX/Y``.
 
     ``D`` comes from the **WarpTools settings file** (``Tomo.DimensionsX/Y/Z`` x ``Import.PixelSize``), which is
     what ``ts_reconstruct`` and ``ts_export_particles`` use. The XML's ``DimensionsAngstrom`` is only a cache:
