@@ -18,6 +18,13 @@ from jolt.io.mrc import read_header_dims, read_pixel_size
 
 #: Largest difference (degrees) between Warp .xml angles and .tlt angles accepted without a warning.
 ANGLE_TOLERANCE_DEG = 0.5
+#: Largest deviation of an .xf matrix from a pure rotation accepted when it is written to a Warp XML.
+ROTATION_TOLERANCE = 1e-3
+#: Shown for every tilt series whose Warp XML holds local alignments (:func:`local_alignments`).
+LOCAL_ALIGNMENT_WARNING = (
+    "Local alignments are not fully supported yet: jolt ignores them. Run joint_optimize with --freeze_alignments to "
+    "retain your current alignments"
+)
 
 
 @dataclass
@@ -189,7 +196,7 @@ def stack_to_xml_indices(
 
 def xml_global_alignment(
     name: str, xml_ts, xml_name: str, stack_angles: list[float], stack_pixel_size: float
-) -> tuple[list[dict], list[str]]:
+) -> list[dict]:
     """Return the global alignment of a Warp tilt-series XML as IMOD ``.xf`` rows, one per stack image, in stack order.
 
     Inverse of WarpTools ``ts_import_alignments`` (``TiltSeries.ImportAlignments.cs``), which stores an ``.xf`` row
@@ -203,16 +210,14 @@ def xml_global_alignment(
     point into the tilt images (``TiltSeries.GetPositionInAllTilts``). Besides the global alignment read here, that
     projection uses ``LevelAngleX/Y`` (a rigid rotation of the specimen that moves no 2D position; the ``warp`` output
     frame applies it, :func:`jolt.geometry.warp_level_matrix`), the local deformation grids ``GridMovementX/Y`` and
-    the volume warps ``GridVolumeWarpX/Y/Z`` (not used yet; a warning lists those present). ``AreAnglesInverted``
+    the volume warps ``GridVolumeWarpX/Y/Z`` (not used yet, see :func:`local_alignments`). ``AreAnglesInverted``
     (the defocus hand) changes only Warp's defocus, and ``GridAngleX/Y/Z`` and ``MagnificationCorrection`` do not enter
     its tilt-series positions, so they are ignored.
 
     Returns
     -------
-    rows : list of dict
+    list of dict
         ``A11 A12 A21 A22 DX DY`` per stack image.
-    warnings : list of str
-        Geometry in the XML that is not used.
 
     Raises
     ------
@@ -237,21 +242,101 @@ def xml_global_alignment(
         {"A11": float(ci), "A12": float(si), "A21": float(-si), "A22": float(ci), "DX": float(x), "DY": float(y)}
         for ci, si, x, y in zip(c, s, dx, dy, strict=True)
     ]
-    ignored = []
-    for label, keys in (
-        ("local deformation grids (GridMovementX/Y)", ("GridMovementX", "GridMovementY")),
-        ("volume warps (GridVolumeWarpX/Y/Z)", ("GridVolumeWarpX", "GridVolumeWarpY", "GridVolumeWarpZ")),
-    ):
-        grids = getattr(xml_ts, "grids", {}) or {}
-        if any(k in grids and np.any(np.abs(np.asarray(grids[k].values, dtype=float)) > 1e-6) for k in keys):
-            ignored.append(label)
-    warnings = []
-    if ignored:
-        warnings.append(
-            f"{name}: {xml_name} also holds {' and '.join(ignored)}, which Warp applies when it projects; jolt uses "
-            "only the global alignment (rotation and shifts per tilt), so positions can differ where these are large"
+    return rows
+
+
+def local_alignments(xml_ts) -> list[str]:
+    """Names of the local alignments in a Warp tilt-series XML that move positions (empty if there are none).
+
+    Warp's projection applies ``GridMovementX/Y`` and ``GridVolumeWarpX/Y/Z`` (written by M and MissAlignment); JOLT
+    uses only the global alignment. Grids that are zero everywhere (Warp's default) do not count.
+    """
+    grids = getattr(xml_ts, "grids", {}) or {}
+    return [
+        label
+        for label, keys in (
+            ("GridMovementX/Y", ("GridMovementX", "GridMovementY")),
+            ("GridVolumeWarpX/Y/Z", ("GridVolumeWarpX", "GridVolumeWarpY", "GridVolumeWarpZ")),
         )
-    return rows, warnings
+        if any(k in grids and np.any(np.abs(np.asarray(grids[k].values, dtype=float)) > 1e-6) for k in keys)
+    ]
+
+
+def write_xml_alignment(
+    xml_in: str | PathLike,
+    xml_out: str | PathLike,
+    rows: list[dict],
+    stack_positions: list[int],
+    stack_angles: list[float],
+    stack_pixel_size: float,
+) -> None:
+    """Write a copy of a Warp tilt-series XML that holds the alignment of ``rows``; ``xml_in`` is never changed.
+
+    Sets what WarpTools ``ts_import_alignments`` sets for the tilts in use (``TiltSeries.ImportAlignments.cs``):
+    ``AxisAngle = atan2(-A21, A11)``, ``AxisOffset = A^T (-DX, -DY) * pixel size`` (Angstrom) and ``Angles``. Every
+    other field, and the values of tilts not in ``stack_positions`` (deselected in Warp), are kept. Unlike
+    ``ts_import_alignments`` the volume dimensions are kept too.
+
+    Parameters
+    ----------
+    rows : list of dict
+        ``.xf`` rows (``A11 A12 A21 A22 DX DY``), one per entry of ``stack_positions``.
+    stack_positions : list of int
+        1-based stack position of each row.
+    stack_angles : list of float
+        Tilt angle of every stack image (from the ``.tlt``).
+    stack_pixel_size : float
+        Tilt-stack pixel size in Angstrom.
+
+    Raises
+    ------
+    ValueError
+        If ``xml_out`` is ``xml_in``, a row is not a pure rotation (a Warp XML cannot hold a scale or skew), or the
+        rows cannot be matched to the XML.
+    """
+    import warpxmlfile
+
+    xml_in, xml_out = Path(xml_in), Path(xml_out)
+    name = xml_in.stem
+    if xml_out.resolve() == xml_in.resolve():
+        raise ValueError(f"{name}: refusing to overwrite the input XML {xml_in}")
+    if len(rows) != len(stack_positions):
+        raise ValueError(f"{name}: {len(rows)} alignment rows for {len(stack_positions)} tilt images")
+    matrices = np.array([[[r["A11"], r["A12"]], [r["A21"], r["A22"]]] for r in rows], dtype=float)
+    theta = np.arctan2(-matrices[:, 1, 0], matrices[:, 0, 0])
+    rotation = np.stack(
+        [np.stack([np.cos(theta), np.sin(theta)], -1), np.stack([-np.sin(theta), np.cos(theta)], -1)], axis=-2
+    )
+    worst = float(np.max(np.abs(matrices - rotation)))
+    if worst > ROTATION_TOLERANCE:
+        raise ValueError(
+            f"{name}: the .xf holds a scale or skew (up to {worst:.4f} from a pure rotation), which a Warp XML cannot "
+            "hold"
+        )
+    xml_ts = warpxmlfile.read(xml_in)
+    index = stack_to_xml_indices(
+        name,
+        xml_in.name,
+        stack_angles,
+        np.asarray(xml_ts.angles, dtype=float),
+        np.asarray(xml_ts.use_tilt, dtype=bool),
+    )
+    positions = np.asarray(stack_positions, dtype=int) - 1
+    index = index[positions]
+    shifts = np.array([[r["DX"], r["DY"]] for r in rows], dtype=float)
+    offset = np.einsum("nji,nj->ni", matrices, -shifts) * float(stack_pixel_size)
+    for field_name, values in (
+        ("angles", np.asarray(stack_angles, dtype=float)[positions]),
+        ("axis_angle", np.rad2deg(theta)),
+        ("axis_offset_x", offset[:, 0]),
+        ("axis_offset_y", offset[:, 1]),
+    ):
+        current = getattr(xml_ts, field_name)
+        updated = np.zeros(xml_ts.n_tilts) if current is None else np.array(current, dtype=float)
+        updated[index] = values
+        setattr(xml_ts, field_name, updated)
+    xml_out.parent.mkdir(parents=True, exist_ok=True)
+    warpxmlfile.write(xml_ts, xml_out)
 
 
 def check_tilt_series(
@@ -328,8 +413,10 @@ def check_tilt_series(
     if xf is not None:
         read_xf(xf, angles)  # raises if the row count differs from the angle count
     else:
-        xml_rows, xml_warnings = xml_global_alignment(name, xml_ts, xml.name, angles, pixel_size)
-        warnings += xml_warnings
+        xml_rows = xml_global_alignment(name, xml_ts, xml.name, angles, pixel_size)
+    local = local_alignments(xml_ts)
+    if local:
+        warnings.append(f"{name}: {xml.name} holds {' and '.join(local)}. {LOCAL_ALIGNMENT_WARNING}")
 
     deselected, deselect_warnings = deselected_stack_tilts(name, xml.name, angles, xml_angles, use_tilt)
     warnings += deselect_warnings

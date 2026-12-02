@@ -133,6 +133,12 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         "in the Warp project folder if there is one (or several that agree). Read only; its path and the values used "
         "are recorded in jolt.yaml",
     )
+    output.add_argument(
+        "--write_xml",
+        action="store_true",
+        help="also write the refined alignment into copies of the Warp XMLs, <output_dir>/warp_xml/<TS>.xml, for "
+        "WarpTools --input_processing / --output_processing. The original XMLs are never changed",
+    )
 
     execution = parser.add_argument_group("Execution")
     execution.add_argument("--ts", default=None, help="comma-separated tilt-series names to process (default: all)")
@@ -211,6 +217,52 @@ def current_deselection(name: str, entry: dict) -> tuple[tuple[int, ...], int | 
     return now, in_use, warning
 
 
+def local_alignments(entry: dict) -> list[str]:
+    """Local alignments in the Warp XML of a ``jolt.yaml`` tilt series (:func:`jolt.io.warp.local_alignments`)."""
+    from pathlib import Path
+
+    from jolt.io import warp
+
+    xml = entry.get("xml")
+    if not xml or not Path(xml).is_file():
+        return []
+    import warpxmlfile
+
+    return warp.local_alignments(warpxmlfile.read(xml))
+
+
+def write_xml_copy(name: str, entry: dict, out_root, xml_out, finished: bool) -> tuple[str | None, str | None]:
+    """Write the Warp XML copy of one finished tilt series; returns ``(path, None)`` or ``(None, reason)``.
+
+    The alignment is the ``<TS>.xf`` / ``<TS>.tlt`` of this run, the files ``ts_import_alignments`` would read. A copy
+    left by an earlier run is removed first, so a series that fails now has none.
+    """
+    import json
+
+    from jolt.io import read_tlt, read_xf, warp
+
+    xml_out.unlink(missing_ok=True)
+    if not finished:
+        return None, "the tilt series failed"
+    status = json.loads((out_root / name / "run_status.json").read_text())
+    if not status["ba"]["refined_xf_written"]:
+        return None, "no refined alignment (bundle adjustment did not run or failed)"
+    out = out_root / name
+    try:
+        rows = read_xf(out / f"{name}.xf", read_tlt(out / f"{name}.tlt"))
+        warp.write_xml_alignment(
+            entry["xml"],
+            xml_out,
+            rows,
+            status["warp_alignment"]["stack_positions"],
+            read_tlt(entry["tlt"]),
+            float(entry["pixel_size"]),
+        )
+    except ValueError as exc:
+        return None, str(exc)
+    return str(xml_out.resolve()), None
+
+
 def main(args: argparse.Namespace) -> None:
     """Run ``jolt joint_optimize``."""
     import json
@@ -236,6 +288,14 @@ def main(args: argparse.Namespace) -> None:
     done = [n for n in names if (out_root / n / "run_status.json").exists()]
     if done and not args.overwrite:
         raise SystemExit(f"{len(done)} tilt series already have outputs in {out_root} ({done[:5]}...); use --overwrite")
+    xml_root = out_root / "warp_xml"
+    if args.write_xml:
+        for name in names:
+            xml = series[name].get("xml")
+            if not xml or not Path(xml).is_file():
+                raise SystemExit(f"--write_xml: {name} has no Warp XML ({xml})")
+            if (xml_root / f"{name}.xml").resolve() == Path(xml).resolve():
+                raise SystemExit(f"--write_xml would overwrite the input XML {xml}; choose another --output_dir")
 
     settings = pipeline.JointOptimizeSettings(
         mlesac=MlesacSettings(search_radius_px=args.mlesac_search_radius),
@@ -317,6 +377,18 @@ def main(args: argparse.Namespace) -> None:
             f"WARNING: {len(no_dims)} tilt series have no ImageDimensionsAngstrom in their Warp XML ({no_dims[:5]}); "
             "their warp-frame x, y assume exact binning (no sub-voxel image scale)"
         )
+    local = {n: found for n in names if (found := local_alignments(series[n]))}
+    if local:
+        from jolt.io.warp import LOCAL_ALIGNMENT_WARNING
+
+        kinds = " and ".join(sorted({k for found in local.values() for k in found}))
+        log(f"WARNING: the Warp XMLs of {len(local)} tilt series ({list(local)[:5]}) hold {kinds}.")
+        if args.freeze_alignments:
+            log("WARNING: Local alignments are not fully supported yet: jolt ignores them when it locates particles")
+        else:
+            log(f"WARNING: {LOCAL_ALIGNMENT_WARNING}")
+            if args.write_xml:
+                log("WARNING: --write_xml keeps these grids next to refined shifts that were fitted without them")
     outcomes = batch.run_tasks(tasks, gpus, args.n_jobs, args.worker_threads, log=log)
 
     summary = {}
@@ -325,6 +397,13 @@ def main(args: argparse.Namespace) -> None:
             summary[outcome["name"]] = outcome["result"]
         else:
             summary[outcome["name"]] = {"error": outcome["error"], "traceback": outcome.get("traceback")}
+    if args.write_xml:
+        for name, result in summary.items():
+            result["warp_xml"], result["warp_xml_error"] = write_xml_copy(
+                name, series[name], out_root, xml_root / f"{name}.xml", "error" not in result
+            )
+            if result["warp_xml_error"]:
+                log(f"ATTENTION {name}: no XML written: {result['warp_xml_error']}")
     with open(out_root / "summary.json", "w") as handle:
         json.dump(summary, handle, indent=2)
     not_ok = {
@@ -344,6 +423,14 @@ def main(args: argparse.Namespace) -> None:
             f"WarpTools ts_import_alignments --settings {settings_hint} "
             f"--alignments {out_root.resolve()} "
             f"--alignment_angpix {' or '.join(f'{v:g}' for v in sizes)} (then rerun ts_ctf before ts_reconstruct)"
+        )
+    n_xml = sum(bool(s.get("warp_xml")) for s in summary.values())
+    if n_xml:
+        folder = xml_root.resolve()
+        log(
+            f"{n_xml} Warp XML copies with the refined alignment; to use them in Warp (instead of "
+            f"ts_import_alignments): WarpTools ts_ctf, then ts_reconstruct, with --input_processing {folder} "
+            f"--output_processing {folder} --input_data <.tomostar files of these tilt series>"
         )
     n_particles = sum(s.get("n_particles", 0) for s in summary.values())
     log(

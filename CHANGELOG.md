@@ -9,6 +9,8 @@ Changes in each JOLT release. Details are in the pull requests linked from each 
 - `jolt import --warp_settings` records the WarpTools settings file of the tomograms.
 - `jolt import --xf_path` or `--xml_path` chooses the starting alignment; with `--xml_path` it is read from the Warp
   XMLs (e.g. after Warp, M or MissAlignment).
+- `joint_optimize --write_xml` writes the refined alignment into copies of the Warp XMLs.
+- A warning when the Warp XMLs hold local alignments, which are not fully supported yet.
 
 ### Changed
 - `jolt import --xml_path` now also takes the alignment from those XMLs (it used to locate them only).

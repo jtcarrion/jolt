@@ -182,3 +182,49 @@ def test_stack_already_trimmed_is_not_trimmed_again(tmp_path):
     assert len(np.loadtxt(out / "TS_1.xf")) == n and len((out / "TS_1.tlt").read_text().splitlines()) == n
     assert (out / "TS_1.xf").read_text() == (out_plain / "TS_1.xf").read_text()
     assert body(out / "TS_1_particles.star") == body(out_plain / "TS_1_particles.star")
+
+
+def test_write_xml_copies_the_refined_alignment(tmp_path):
+    """--write_xml: the copy holds the refined .xf of the tilts in use; the input XML is untouched; grids warn."""
+    import warpxmlfile
+
+    from jolt.io import read_tlt, read_xf, warp
+
+    warp_dir, project = tmp_path / "warp", tmp_path / "project"
+    stack_dir = make_project(warp_dir, use_tilt=deselect)
+    xml_path = warp_dir / "warp_tiltseries" / "TS_1.xml"
+    xml = warpxmlfile.read(xml_path)
+    xml.grids = {"GridMovementX": warpxmlfile.Grid(values=np.ones((xml.n_tilts, 2, 2), np.float32), margins=(0, 0, 0))}
+    warpxmlfile.write(xml, xml_path)
+    before = xml_path.read_bytes()
+    dims, picks = ",".join(map(str, TOMO_XYZ)), "warp_tiltseries/tiltstack/{ts}/{ts}_picks.star"
+    jolt("import", "--warp_dir", warp_dir, "--project_dir", project, "--tomo_dims_xyz", dims, "--picks_2d", picks)
+    log = jolt("joint_optimize", project, "--gpus", "cpu", "--write_xml").stdout
+    assert "Local alignments are not fully supported yet" in log and "--freeze_alignments" in log
+
+    assert xml_path.read_bytes() == before
+    out = project / "joint_optimize"
+    copy_path = out / "warp_xml" / "TS_1.xml"
+    assert json.loads((out / "summary.json").read_text())["TS_1"]["warp_xml"] == str(copy_path.resolve())
+    copy = warpxmlfile.read(copy_path)
+    positions = json.loads((out / "TS_1" / "run_status.json").read_text())["warp_alignment"]["stack_positions"]
+    refined = read_xf(out / "TS_1" / "TS_1.xf", read_tlt(out / "TS_1" / "TS_1.tlt"))
+    back = warp.xml_global_alignment("TS_1", copy, "TS_1.xml", read_tlt(stack_dir / "TS_1.tlt"), 10.0)
+    for row, position in zip(refined, positions, strict=True):
+        for key in ("A11", "A12", "A21", "A22", "DX", "DY"):
+            assert abs(back[position - 1][key] - row[key]) < 1e-6
+    assert copy.use_tilt.tolist() == xml.use_tilt.tolist()
+    # the copies become the input of a project whose output would overwrite them
+    xml_project = tmp_path / "project2"
+    jolt(
+        *("import", "--warp_dir", warp_dir, "--project_dir", xml_project, "--tomo_dims_xyz", dims),
+        *("--picks_2d", picks, "--xml_path", copy_path.parent),
+        *("--tiltstack_path", warp_dir / "warp_tiltseries" / "tiltstack"),
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "jolt", "joint_optimize", str(xml_project), "--write_xml", "--overwrite"]
+        + ["--output_dir", str(out)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0 and "would overwrite the input XML" in result.stderr and copy_path.is_file()

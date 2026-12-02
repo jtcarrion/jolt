@@ -24,10 +24,13 @@ alignment yourself, give **one** of:
 * ``--xml_path <folder of Warp XMLs>``: the alignment stored in the Warp XMLs (rotation and shifts per tilt), for
   every tilt series, e.g. after aligning in Warp, M or MissAlignment. JOLT writes it to
   ``<project>/alignments/<TS>_jolt_input.xf`` (and the XML's tilt angles to ``<TS>_jolt_input.tlt`` when there is
-  no ``.tlt``). Deformation grids and other corrections in the XML are not used; ``import`` says when an XML has
-  them. An XML that holds no alignment (every shift 0) is refused.
+  no ``.tlt``). An XML that holds no alignment (every shift 0) is refused.
 
 ``import`` prints which alignment it used, and ``jolt.yaml`` records it for every tilt series.
+
+**Local alignments** (the ``GridMovementX/Y`` and ``GridVolumeWarpX/Y/Z`` grids M and MissAlignment store in the XMLs)
+are not fully supported yet and are ignored. Run ``joint_optimize --freeze_alignments`` to retain your current
+alignments.
 
 1. Import the refined alignment
 -------------------------------
@@ -49,6 +52,11 @@ is. Import into a copy of the processing folder to keep the original alignment:
   current deselection from each Warp XML when ``joint_optimize`` runs.
 * A tilt series without a refined alignment (bundle adjustment failed, or not processed) has no folder; Warp lists
   it in ``failed_items.json`` and keeps its previous alignment.
+
+Alternatively, ``joint_optimize --write_xml`` writes the refined alignment into copies of the Warp XMLs, in
+``<project>/joint_optimize/warp_xml``. Skip ``ts_import_alignments`` and use that folder in place of ``warp_jolt``
+below. Add ``--input_data`` with the ``.tomostar`` files of the tilt series in it: Warp processes any other tilt
+series as unaligned.
 
 2. CTF and reconstruction
 -------------------------
