@@ -8,8 +8,7 @@ the average of the last quarter of the epochs (``--select``). jolt.yaml also lis
 epoch (``--heldout_ts`` series); any single epoch can be used with
 ``jolt detect_2d --weights <project>/finetune/train/models/model_epochNN.sav``.
 
-Defaults follow a benchmark on three in-situ ribosome datasets (EMPIAR-10499, an E. coli dataset and CZI
-DS-10301): 12,000 steps (12 x 1,000), resnet16 with 64 units, learning rate 2e-4, and the class prior set from the
+Defaults: 12,000 steps (12 x 1,000), resnet16 with 64 units, learning rate 2e-4, the class prior set from the
 labels (``--num_particles``), and the averaged weights. JOLT computes the class prior itself and passes it to Topaz
 (``--pi``), because Topaz 0.3.18 overestimates it for 2D images, and replaces Topaz's positive-crop sampler with an
 O(1) draw from the same distribution (stock Topaz slows down in proportion to the number of labels).
@@ -54,7 +53,7 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         "--warp_settings",
         default=None,
         help="WarpTools .settings file of the tomograms the --labels_3d come from; needed by --labels_frame warp. "
-        "Default: as joint_optimize --warp_settings",
+        "Read only. Default: as joint_optimize --warp_settings",
     )
 
     training = parser.add_argument_group("Training")
@@ -102,7 +101,7 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         choices=["average", "best_auprc", "last"],
         default="average",
         help="weights recorded for detect_2d: average = uniform weight average of the last quarter of the epochs "
-        "(10-12 of 12; the most accurate and stable in our benchmark), best_auprc = the epoch with the best held-out "
+        "(10-12 of 12), best_auprc = the epoch with the best held-out "
         "AUPRC (noisy with few held-out tilt series; can pick an early, under-trained epoch), last = final epoch",
     )
     training.add_argument("--seed", type=int, default=0, help="random seed for Topaz (numpy, torch, random)")

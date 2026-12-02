@@ -46,12 +46,24 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         "the 3D center",
     )
 
-    paths = parser.add_argument_group("Path overrides (defaults are derived from --warp_dir)")
-    paths.add_argument(
+    alignment = parser.add_argument_group(
+        "Alignment (default: the .xf in each tilt-series folder; give at most one of these to choose it yourself)"
+    )
+    alignment.add_argument(
+        "--xf_path",
+        default=None,
+        help="path pattern of the IMOD .xf alignment files, with {ts} replaced by the tilt-series name (e.g. "
+        "alignments/{ts}/{ts}.xf); relative to --warp_dir",
+    )
+    alignment.add_argument(
         "--xml_path",
         default=None,
-        help="directory containing the Warp TS_*.xml files (default: <warp_dir>/warp_tiltseries)",
+        help="directory containing the Warp TS_*.xml files; the alignment is then read from these XMLs (rotation and "
+        "shifts per tilt) for every tilt series. Without it, jolt reads the XMLs in <warp_dir>/warp_tiltseries, but "
+        "not their alignment",
     )
+
+    paths = parser.add_argument_group("Path overrides (defaults are derived from --warp_dir)")
     paths.add_argument(
         "--tiltstack_path",
         default=None,
@@ -62,9 +74,9 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         "--warp_settings",
         default=None,
         help="WarpTools .settings file used for ts_reconstruct and ts_export_particles; its Tomo dimensions and "
-        "pixel size set the tomogram center of the warp output frame (default: the tilt-series *.settings in "
-        "--warp_dir, Import.Extension *.tomostar, if there is one or several that agree; frame-series settings are "
-        "skipped)",
+        "pixel size set the tomogram center of the warp output frame. Read only; its path and the values used are "
+        "recorded in jolt.yaml (default: the tilt-series .settings file in --warp_dir, the one that reads .tomostar "
+        "files, if there is one or several that agree; frame-series settings are skipped)",
     )
 
     picks = parser.add_argument_group("Existing 2D picks (skip jolt detect_2d)")
@@ -122,21 +134,45 @@ def main(args: argparse.Namespace) -> None:
         raise SystemExit(f"{config.config_path(project_dir)} already exists; pass --overwrite to replace it")
     warp_dir = Path(args.warp_dir).resolve()
     tomo_x, tomo_y, tomo_z = args.tomo_dims_xyz
-    series = warp.discover(warp_dir, args.xml_path, args.tiltstack_path, parse_name_list(args.ts))
+    if args.xf_path and args.xml_path:
+        raise SystemExit(
+            "pass only one alignment source: --xf_path (IMOD .xf files) or --xml_path (Warp XMLs), not both"
+        )
+    mode = "xf" if args.xf_path else ("xml" if args.xml_path else "auto")
+    try:
+        series = warp.discover(
+            warp_dir,
+            args.xml_path,
+            args.tiltstack_path,
+            parse_name_list(args.ts),
+            alignment=mode,
+            xf_pattern=args.xf_path,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        raise SystemExit(f"{exc}\nnothing was written") from None
+    source = {
+        "auto": "the .xf in each tilt-series folder",
+        "xf": f"--xf_path {args.xf_path}",
+        "xml": f"the Warp XMLs in {args.xml_path} (written to {Path(args.project_dir) / 'alignments'})",
+    }[mode]
+    print(f"alignment: {source}")
 
-    problems, entries, pending_beads = [], {}, {}
+    problems, entries, pending_beads, xml_alignments = [], {}, {}, {}
     for ts in series:
         entry = {
             "xml": str(ts.xml),
             "raw_stack": str(ts.raw_stack),
             "aligned_stack": str(ts.aligned_stack) if ts.aligned_stack else None,
-            "xf": str(ts.xf),
-            "tlt": str(ts.tlt),
+            "xf": str(ts.xf) if ts.xf else None,
+            "tlt": str(ts.tlt) if ts.tlt else None,
+            "alignment_source": ts.alignment_source,
             "n_tilts": ts.n_tilts,
             "deselected_tilts": list(ts.deselected_tilts),
             "raw_dims_xy": list(ts.raw_dims_xy),
             "pixel_size": ts.pixel_size,
         }
+        if ts.alignment_source == "xml":
+            xml_alignments[ts.name] = ts
         if ts.deselected_tilts:
             listed = ", ".join(f"#{i} ({ts.tilt_angles[i - 1]:+.2f} deg)" for i in ts.deselected_tilts)
             print(
@@ -165,7 +201,7 @@ def main(args: argparse.Namespace) -> None:
                 except (ValueError, KeyError) as exc:
                     problems.append(str(exc))
         if args.fiducials == "imod":
-            fid, prexg = ts.xf.parent / f"{ts.name}.fid", ts.xf.parent / f"{ts.name}.prexg"
+            fid, prexg = ts.raw_stack.parent / f"{ts.name}.fid", ts.raw_stack.parent / f"{ts.name}.prexg"
             if fid.is_file() and prexg.is_file():
                 try:
                     from jolt.io.imod import read_fiducial_beads
@@ -207,6 +243,21 @@ def main(args: argparse.Namespace) -> None:
         print(f"Warp settings: {settings_how}")
     for warning in settings_warnings:
         print(f"WARNING: {warning}")
+
+    if xml_alignments:
+        from jolt.io.imod import write_xf
+
+        folder = project_dir / "alignments"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name, ts in xml_alignments.items():
+            xf_out = folder / f"{name}_jolt_input.xf"
+            write_xf(xf_out, ts.xml_alignment)
+            entries[name]["xf"] = str(xf_out.resolve())
+            if ts.tlt is None:
+                tlt_out = folder / f"{name}_jolt_input.tlt"
+                tlt_out.write_text("".join(f"{float(a)}\n" for a in ts.tilt_angles))
+                entries[name]["tlt"] = str(tlt_out.resolve())
+        print(f"{len(xml_alignments)} alignment(s) read from the Warp XMLs and written to {folder}")
 
     if pending_beads:
         import pandas as pd

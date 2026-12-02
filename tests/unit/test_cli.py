@@ -46,3 +46,13 @@ def test_tomo_dims_xyz_is_parsed_and_validated():
     assert args.tomo_dims_xyz == (630, 630, 200)
     with pytest.raises(SystemExit):
         parser.parse_args(["import", "--warp_dir", "w", "--project_dir", "p", "--tomo_dims_xyz", "630,630"])
+
+
+@pytest.mark.parametrize("command", COMMANDS)
+def test_command_help_prints_literals_as_plain_text(command):
+    """Help texts use reStructuredText literals for the documentation; the terminal shows them without backticks."""
+    subparsers = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+    assert "``" in (subparsers.choices[command].description or "")  # the documentation keeps the markup
+    result = run_jolt(command, "-h")
+    assert result.returncode == 0
+    assert "``" not in result.stdout

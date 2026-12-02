@@ -39,7 +39,7 @@ The test case is not a full WarpTools project (it has no ``.settings`` file), so
 which is also the frame of the CZI portal tomograms. For your own WarpTools projects keep the default ``warp``
 frame (see :doc:`warp`).
 
-``ts5_demo/joint_optimize/TS_5/`` then holds about 1,200 particles (``TS_5_particles.star``, also as
+``ts5_demo/joint_optimize/TS_5/`` then holds about 1,140 particles (``TS_5_particles.star``, also as
 ``TS_5_particles.mod`` for ``3dmod``), the refined alignment (``TS_5.xf`` and ``TS_5.tlt``) and
 ``run_status.json``. A run takes only 1-2 minutes on one GPU.
 

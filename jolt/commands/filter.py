@@ -30,8 +30,8 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         "--min_fom",
         type=float,
         default=None,
-        help="keep particles with figure of merit >= this. 0.4 is a near-lossless clean-up; 0.5 roughly doubles "
-        "precision at a recall cost (see the conventions page)",
+        help="keep particles with figure of merit >= this. 0.4 removes the worst particles; 0.5 is stricter (see the "
+        "conventions page)",
     )
     gates.add_argument(
         "--max_residual",

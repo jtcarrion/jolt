@@ -21,3 +21,5 @@ html_theme = "pydata_sphinx_theme"
 html_title = "JOLT"
 html_theme_options = {"github_url": "https://github.com/jtcarrion/jolt"}
 exclude_patterns = ["_build"]
+# Keep "--flag" as typed: smart quotes would turn the double hyphen in command-line help into an en dash.
+smartquotes = False

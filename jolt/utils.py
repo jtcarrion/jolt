@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 from pathlib import Path
 
 #: Environment variables that set the number of CPU math threads of numpy, scipy and torch.
@@ -57,14 +58,24 @@ class FileLog:
             handle.write(message + "\n")
 
 
+def strip_literal_markup(text: str) -> str:
+    """Replace reStructuredText inline literals (text between two pairs of backticks) by the plain text."""
+    return re.sub(r"``(.+?)``", r"\1", text, flags=re.DOTALL)
+
+
 class HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
     """Show an option's default only when it is informative and the help text does not already state one.
 
-    Flags (``False``) and options without a default (``None``) are shown without "(default: ...)".
+    Flags (``False``) and options without a default (``None``) are shown without "(default: ...)". Descriptions and
+    help texts are written in reStructuredText for the documentation (which reads them unformatted); in the terminal
+    their double-backtick literals are printed as plain text.
     """
 
     def _get_help_string(self, action):
         text = action.help or ""
         if "default" in text or action.default in (None, False, argparse.SUPPRESS) or not action.option_strings:
-            return text
-        return super()._get_help_string(action)
+            return strip_literal_markup(text)
+        return strip_literal_markup(super()._get_help_string(action))
+
+    def _format_text(self, text):
+        return super()._format_text(strip_literal_markup(text))

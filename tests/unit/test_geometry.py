@@ -140,3 +140,57 @@ def test_output_frames_round_trip():
             image_rotation_deg=87.0,
         )
         np.testing.assert_allclose(f.from_frame(f.to_frame(pts)), pts, atol=1e-9)
+
+
+def _warp_euler(rot, tilt, psi):
+    """WarpLib/Tools/Matrix3.cs Matrix3.Euler (radians), as written there."""
+    ca, cb, cg, sa, sb, sg = np.cos(rot), np.cos(tilt), np.cos(psi), np.sin(rot), np.sin(tilt), np.sin(psi)
+    cc, cs, sc, ss = cb * ca, cb * sa, sb * ca, sb * sa
+    return np.array(
+        [
+            [cg * cc - sg * sa, cg * cs + sg * ca, -cg * sb],
+            [-sg * cc - cg * sa, -sg * cs + cg * ca, sg * sb],
+            [sc, ss, cb],
+        ]
+    )
+
+
+def _warp_rotate_x(a):
+    """Matrix3.RotateX: new Matrix3(1, 0, 0, 0, c, s, 0, -s, c) with column-major arguments."""
+    c, s = np.cos(a), np.sin(a)
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+
+
+def test_warp_frame_level_angles_match_warps_projection():
+    """A point of the leveled Warp tomogram and the same JOLT point in the unleveled frame project identically.
+
+    Reference: the rotation in TiltSeries.GetPositionInAllTilts,
+    Euler(0, angle + LevelAngleY, -AxisAngle) * RotateX(LevelAngleX), applied to the centered volume position.
+    """
+    rng = np.random.default_rng(3)
+    dims, p = (652, 630, 340), 10.0
+    kw = dict(warp_image_dims_angstrom=(6526.519, 6308.855), warp_volume_dims_angstrom=(6526.519, 6308.855, 3401.0))
+    level = (2.7, -1.9)
+    leveled = geometry.output_frame_transform("warp", dims, p, level_angles_deg=level, **kw)
+    flat = geometry.output_frame_transform("warp", dims, p, **kw)
+    center = np.asarray(leveled.center_out)
+    vox = center + rng.uniform(-150, 150, size=(40, 3))  # positions in the leveled Warp tomogram
+    jolt_pts = leveled.from_frame(vox)
+    np.testing.assert_allclose(leveled.to_frame(jolt_pts), vox, atol=1e-9)  # round trip
+    c_leveled = (vox - center) * p
+    c_flat = (flat.to_frame(jolt_pts) - center) * p
+    for angle, axis in ((-60.0, 85.0), (-12.0, 84.2), (0.0, 85.0), (33.0, 86.1), (58.0, 85.5)):
+        a, phi = np.deg2rad(angle), np.deg2rad(axis)
+        warp_leveled = (
+            c_leveled @ (_warp_euler(0.0, a + np.deg2rad(level[1]), -phi) @ _warp_rotate_x(np.deg2rad(level[0]))).T
+        )
+        warp_flat = c_flat @ _warp_euler(0.0, a, -phi).T
+        np.testing.assert_allclose(warp_leveled[:, :2], warp_flat[:, :2], atol=1e-8)
+
+
+def test_warp_frame_without_level_angles_is_unchanged():
+    kw = dict(warp_image_dims_angstrom=(6526.519, 6308.855), warp_volume_dims_angstrom=(6526.519, 6308.855, 3401.0))
+    pts = np.array([[326.0, 315.0, 169.5], [28.0, 45.0, 65.0], [626.0, 604.0, 300.0]])
+    a = geometry.output_frame_transform("warp", (652, 630, 340), 10.0, **kw)
+    b = geometry.output_frame_transform("warp", (652, 630, 340), 10.0, level_angles_deg=(0.0, 0.0), **kw)
+    assert np.array_equal(a.to_frame(pts), b.to_frame(pts)) and a.describe()["level_angles_deg"] == [0.0, 0.0]

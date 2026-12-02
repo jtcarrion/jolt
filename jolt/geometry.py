@@ -297,7 +297,9 @@ class OutputFrame:
     """Affine map between JOLT's 3D frame and an output frame (corner-frame voxels, STAR ``y`` down).
 
     ``out_xy = center_out_xy + matrix_xy @ (in_xy - center_in_xy)`` and
-    ``out_z = center_out_z + z_factor * (in_z - center_in_z)``.
+    ``out_z = center_out_z + z_factor * (in_z - center_in_z)``; for a leveled Warp tilt series the result is then
+    rotated about ``center_out`` into the leveled tomogram: ``out = center_out + level_matrix^T (out - center_out)``
+    (see :func:`warp_level_matrix`).
     """
 
     name: str
@@ -309,6 +311,8 @@ class OutputFrame:
     #: Where the volume center came from: ``settings`` (WarpTools settings, what Warp itself uses), ``xml`` (the
     #: tilt-series XML cache), ``tomo_dims`` (``--tomo_dims_xyz``), ``exact_binning`` or ``none`` (teamtomo).
     volume_source: str = "none"
+    #: Warp ``LevelAngleX`` and ``LevelAngleY`` (degrees, from ``ts_autolevel``); ``(0, 0)`` = not leveled.
+    level_angles_deg: tuple[float, float] = (0.0, 0.0)
 
     def to_frame(self, points_xyz: np.ndarray) -> np.ndarray:
         """Convert ``(N, 3)`` points from JOLT's frame to this output frame."""
@@ -317,12 +321,16 @@ class OutputFrame:
         out = np.empty_like(p)
         out[:, :2] = c_out[:2] + (p[:, :2] - c_in[:2]) @ np.asarray(self.matrix_xy).T
         out[:, 2] = c_out[2] + self.z_factor * (p[:, 2] - c_in[2])
+        if any(self.level_angles_deg):
+            out = c_out + (out - c_out) @ warp_level_matrix(*self.level_angles_deg)  # rows: level_matrix^T v
         return out
 
     def from_frame(self, points_xyz: np.ndarray) -> np.ndarray:
         """Convert ``(N, 3)`` points from this output frame back to JOLT's frame."""
         p = np.asarray(points_xyz, dtype=float).reshape(-1, 3)
         c_in, c_out = np.asarray(self.center_in), np.asarray(self.center_out)
+        if any(self.level_angles_deg):
+            p = c_out + (p - c_out) @ warp_level_matrix(*self.level_angles_deg).T  # rows: level_matrix v
         out = np.empty_like(p)
         out[:, :2] = c_in[:2] + (p[:, :2] - c_out[:2]) @ np.linalg.inv(np.asarray(self.matrix_xy)).T
         out[:, 2] = c_in[2] + (p[:, 2] - c_out[2]) / self.z_factor
@@ -338,7 +346,25 @@ class OutputFrame:
             "z_factor": float(self.z_factor),
             "source": self.source,
             "volume_source": self.volume_source,
+            "level_angles_deg": [float(v) for v in self.level_angles_deg],
         }
+
+
+def warp_level_matrix(level_x_deg: float, level_y_deg: float) -> np.ndarray:
+    """Rotation by which Warp's ``LevelAngleX/Y`` (``WarpTools ts_autolevel``) level a tilt series.
+
+    Warp projects a point ``c`` of the volume (centered, Angstrom, ``TiltSeries.GetPositionInAllTilts``) with
+    ``Euler(0, angle + LevelAngleY, -AxisAngle) RotateX(LevelAngleX) c``. Because ``Euler(0, a + b, g) =
+    Euler(0, a, g) Euler(0, b, 0)`` (``WarpLib/Tools/Matrix3.cs``), that is the unleveled projection of
+    ``L c`` with ``L = Euler(0, LevelAngleY, 0) RotateX(LevelAngleX)``, returned here. Leveling rotates the specimen
+    rigidly, the same for every tilt, so it changes no 2D position: JOLT's geometry is unaffected, and only the
+    ``warp`` output frame rotates by ``L^T`` into the leveled tomogram.
+    """
+    bx, by = np.deg2rad(float(level_x_deg)), np.deg2rad(float(level_y_deg))
+    cb, sb, cx, sx = np.cos(by), np.sin(by), np.cos(bx), np.sin(bx)
+    tilt_y = np.array([[cb, 0.0, -sb], [0.0, 1.0, 0.0], [sb, 0.0, cb]])  # Matrix3.Euler(0, b, 0)
+    rot_x = np.array([[1.0, 0.0, 0.0], [0.0, cx, -sx], [0.0, sx, cx]])  # Matrix3.RotateX(a)
+    return tilt_y @ rot_x
 
 
 def output_frame_transform(
@@ -351,6 +377,7 @@ def output_frame_transform(
     image_rotation_deg: float = 0.0,
     volume_source: str = "xml",
     volume_detail: str | None = None,
+    level_angles_deg: tuple[float, float] = (0.0, 0.0),
 ) -> OutputFrame:
     """Transform from JOLT's 3D frame to the ``warp`` or ``teamtomo`` output frame.
 
@@ -374,6 +401,8 @@ def output_frame_transform(
         when it is not given).
     volume_detail : str, optional
         Human-readable description of that source for ``OutputFrame.source`` (e.g. the settings file name).
+    level_angles_deg : tuple of float
+        Warp ``LevelAngleX``, ``LevelAngleY`` of the tilt series (``warp`` frame only; see :func:`warp_level_matrix`).
 
     Returns
     -------
@@ -412,6 +441,9 @@ def output_frame_transform(
         scale_img = (image_phys / p) / binned  # = 1 / SizeRoundingFactors, per raw-image axis
         image_text = "image: Warp XML ImageDimensionsAngstrom"
     source = f"{volume_text}; {image_text}"
+    level = (float(level_angles_deg[0]), float(level_angles_deg[1]))
+    if any(level):
+        source += f"; leveled by Warp: LevelAngleX {level[0]:g}, LevelAngleY {level[1]:g} deg"
     a = np.deg2rad(float(image_rotation_deg))
     rot = np.array([[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]])
     m = rot @ np.diag(scale_img) @ rot.T
@@ -423,4 +455,5 @@ def output_frame_transform(
         z_factor=-float(m[0, 0]),
         source=source,
         volume_source=volume_source,
+        level_angles_deg=level,
     )

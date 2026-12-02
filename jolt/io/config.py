@@ -21,8 +21,9 @@ Layout::
         xml: ...
         raw_stack: ...
         aligned_stack: null
-        xf: ...
+        xf: ...                              # <project>/alignments/<TS>_jolt_input.xf when read from the XML
         tlt: ...
+        alignment_source: xf                 # xf or xml; optional (default xf)
         n_tilts: 31
         deselected_tilts: []                 # 1-based stack positions deselected in Warp (UseTilt); optional
         raw_dims_xy: [630, 630]
@@ -45,6 +46,8 @@ import yaml
 CONFIG_NAME = "jolt.yaml"
 CONFIG_VERSION = 1
 PICKS_FRAMES = ("raw", "aligned")
+#: Where a tilt series' alignment came from: an IMOD .xf, or the Warp XML (converted to <TS>_jolt_input.xf).
+ALIGNMENT_SOURCES = ("xf", "xml")
 
 
 def config_path(project_dir: str | PathLike) -> Path:
@@ -97,6 +100,9 @@ def validate(config: dict, source: str = CONFIG_NAME) -> None:
             isinstance(i, int) and (not isinstance(n_tilts, int) or 1 <= i <= n_tilts) for i in deselected
         ):
             problems.append(f"tilt_series.{name}.deselected_tilts must list stack positions 1..n_tilts")
+        source = entry.get("alignment_source", "xf")
+        if source not in ALIGNMENT_SOURCES:
+            problems.append(f"tilt_series.{name}.alignment_source is {source!r}, expected one of {ALIGNMENT_SOURCES}")
         frame = entry.get("picks_frame", "raw")
         if frame not in PICKS_FRAMES:
             problems.append(f"tilt_series.{name}.picks_frame is {frame!r}, expected one of {PICKS_FRAMES}")
