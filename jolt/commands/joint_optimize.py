@@ -43,28 +43,32 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         type=float,
         default=None,
         help="optional: drop particles whose reprojection residual after bundle adjustment exceeds this (pixels). The "
-        "residual is the RMS over the tilts with a pick within --match_distance, so values >= --match_distance have "
+        "residual is the RMS over the tilts with a pick within --search_radius, so values >= --search_radius have "
         "no effect. Off by default: rank and filter with the figure of merit instead",
     )
     optimization.add_argument(
-        "--mlesac_search_radius",
-        type=float,
-        default=12.0,
-        help="radius for matching projected 3D hypotheses to 2D picks during initialization (pixels)",
+        "--init_ba",
+        choices=["mlesac", "sinkhorn"],
+        default="mlesac",
+        help="how the 3D hypotheses for bundle adjustment are built from the picks: mlesac, or sinkhorn (matching "
+        "of tilt pairs into tracklets, the original JOLT initialization)",
     )
     optimization.add_argument(
-        "--match_distance",
+        "--search_radius",
         type=float,
         default=12.0,
-        help="bundle adjustment considers the picks within this distance of each projected particle (pixels): the "
-        "neighborhood of the evidence loss, or the nearest-pick gate of the nearest loss",
+        help="how far a pick can be from where its particle projects (pixels), used when building the 3D "
+        "hypotheses, in bundle adjustment and for the figure of merit",
     )
+    # Per-stage overrides of --search_radius (hidden; for experiments).
+    for flag in ("--mlesac_search_radius", "--sinkhorn_search_radius", "--match_distance", "--fom_search_radius"):
+        optimization.add_argument(flag, type=float, default=None, help=argparse.SUPPRESS)
     optimization.add_argument(
         "--ba_loss",
         choices=["evidence", "nearest"],
         default="evidence",
         help="bundle-adjustment loss: evidence = MLESAC's mixture evidence summed over the picks within "
-        "--match_distance (smooth, no match switching; the default); nearest = Huber loss on the nearest pick "
+        "--search_radius (smooth, no match switching; the default); nearest = Huber loss on the nearest pick "
         "(the behavior before the evidence loss)",
     )
     optimization.add_argument(
@@ -83,12 +87,6 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         help="evidence loss: probability that a particle inside the image is picked in a given tilt, or 'auto' for "
         "the per-series estimate. The estimate runs high (the hypotheses are the best-fitting points), so 0.7 "
         "(MLESAC's gamma) is the default",
-    )
-    optimization.add_argument(
-        "--fom_search_radius",
-        type=float,
-        default=10.0,
-        help="radius of the soft pick assignment used by the figure of merit and the detector score (pixels)",
     )
 
     optimization.add_argument(
@@ -272,6 +270,7 @@ def main(args: argparse.Namespace) -> None:
     from jolt.bundle_adjustment import BundleAdjustmentSettings
     from jolt.io import config
     from jolt.mlesac import MlesacSettings
+    from jolt.sinkhorn import SinkhornSettings
     from jolt.utils import FileLog, parse_name_list
 
     project_dir = Path(args.project_dir)
@@ -297,21 +296,35 @@ def main(args: argparse.Namespace) -> None:
             if (xml_root / f"{name}.xml").resolve() == Path(xml).resolve():
                 raise SystemExit(f"--write_xml would overwrite the input XML {xml}; choose another --output_dir")
 
+    radii = {}
+    for name in (
+        "search_radius",
+        "mlesac_search_radius",
+        "sinkhorn_search_radius",
+        "match_distance",
+        "fom_search_radius",
+    ):
+        value = getattr(args, name)
+        radii[name] = args.search_radius if value is None else value
+        if radii[name] <= 0:
+            raise SystemExit(f"--{name} must be a positive number of pixels")
     settings = pipeline.JointOptimizeSettings(
-        mlesac=MlesacSettings(search_radius_px=args.mlesac_search_radius),
+        init=args.init_ba,
+        mlesac=MlesacSettings(search_radius_px=radii["mlesac_search_radius"]),
+        sinkhorn=SinkhornSettings(search_radius_px=radii["sinkhorn_search_radius"]),
         noise_sigma_px=None if args.ba_sigma == "auto" else float(args.ba_sigma),
         noise_gamma=None if args.ba_gamma == "auto" else float(args.ba_gamma),
         bundle=BundleAdjustmentSettings(
             loss=args.ba_loss,
             shift_reg=args.shift_reg,
             point_reg=args.point_reg,
-            max_match_distance=args.match_distance,
+            max_match_distance=radii["match_distance"],
             freeze_shifts=args.freeze_alignments,
             fiducial_weight=args.fiducial_weight,
         ),
         residual_threshold=args.residual_threshold,
         iterations=args.iter,
-        fom_search_radius=args.fom_search_radius,
+        fom_search_radius=radii["fom_search_radius"],
     )
     x, y, z = cfg["project"]["tomo_dims_xyz"]
     warp_settings, settings_notes = None, []
@@ -370,6 +383,8 @@ def main(args: argparse.Namespace) -> None:
     for warning in deselection_warnings:
         log(warning)
     log(f"output frame: {args.output_frame}")
+    if args.init_ba == "sinkhorn":
+        log("initialization: sinkhorn")
     for note in settings_notes:
         log(note)
     if args.output_frame == "warp" and no_dims:

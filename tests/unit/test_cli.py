@@ -56,3 +56,12 @@ def test_command_help_prints_literals_as_plain_text(command):
     result = run_jolt(command, "-h")
     assert result.returncode == 0
     assert "``" not in result.stdout
+
+
+def test_search_radius_overrides_are_hidden_and_parsed():
+    help_text = run_jolt("joint_optimize", "-h").stdout
+    assert "--search_radius" in help_text
+    for hidden in ("--mlesac_search_radius", "--sinkhorn_search_radius", "--match_distance", "--fom_search_radius"):
+        assert hidden not in help_text
+    args = build_parser().parse_args(["joint_optimize", "proj", "--search_radius", "9", "--match_distance", "7"])
+    assert args.search_radius == 9.0 and args.match_distance == 7.0 and args.fom_search_radius is None

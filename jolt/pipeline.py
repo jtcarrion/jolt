@@ -4,10 +4,10 @@ Stages (all in the aligned frame of the tilt series):
 
 1. Read the 2D picks and map them into the aligned frame of the current ``.xf`` (picks made on the raw stack
    always; picks made on the aligned stack from the second ``--iter`` pass on, once the alignment is refined).
-2. MLESAC: 3D hypotheses from the picks (:mod:`jolt.mlesac`).
+2. 3D hypotheses from the picks: MLESAC (:mod:`jolt.mlesac`, default) or Sinkhorn tracklets (:mod:`jolt.sinkhorn`).
 3. Keep hypotheses inside the tomogram (10 px margin in x and y, 5 px in z).
 4. Greedy bundle adjustment of the points and per-tilt shifts (:mod:`jolt.bundle_adjustment`). A failed or
-   non-finite result falls back to the MLESAC points, loudly; a diverged result, or one where a tilt's shift
+   non-finite result falls back to the initial points, loudly; a diverged result, or one where a tilt's shift
    ran away, is kept and flagged.
 5. Write the refined ``.xf``: the input row plus the bundle-adjustment shift change, in the correction
    convention IMOD's ``newstack -xf`` applies.
@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from jolt import bundle_adjustment, fom, geometry, mlesac, selection
+from jolt import bundle_adjustment, fom, geometry, mlesac, selection, sinkhorn
 from jolt.io import read_star_table, read_tlt, read_xf, write_star, write_xf
 from jolt.io.imod import write_points_mod
 
@@ -43,14 +43,16 @@ _IMAGE_SUFFIXES = (".mrc", ".mrcs", ".tif", ".tiff", ".eer", ".gain", ".dm4", ".
 class JointOptimizeSettings:
     """Every parameter of one ``joint_optimize`` run."""
 
+    init: str = "mlesac"  # 3D hypotheses for bundle adjustment: "mlesac" or "sinkhorn" (:mod:`jolt.sinkhorn`)
     mlesac: mlesac.MlesacSettings = field(default_factory=mlesac.MlesacSettings)
+    sinkhorn: sinkhorn.SinkhornSettings = field(default_factory=sinkhorn.SinkhornSettings)
     bundle: bundle_adjustment.BundleAdjustmentSettings = field(
         default_factory=bundle_adjustment.BundleAdjustmentSettings
     )
     residual_threshold: float | None = None  # off: the residual gate removed true particles and gained nothing
     dedup_radius: float = 5.0
     border_padding: float = 6.0
-    fom_search_radius: float = 10.0
+    fom_search_radius: float = 12.0
     fom_affinity_temp: float = 1.0
     fom_tau: float = 0.2
     fom_rmse_scale: float = 5.9999
@@ -436,8 +438,11 @@ def run_tilt_series(
         log(f"[{inputs.name}] {n_picks} picks on {len(coords)} tilt images ({inputs.picks_frame} frame)")
         status["n_picks"] = n_picks
 
-        result = mlesac.run_mlesac(coords, image_hw, s.mlesac, device=device, log=log)
-        status["mlesac"] = {"n_points": int(len(result.X_3d)), "stage_counts": result.stage_counts}
+        if s.init == "sinkhorn":
+            result = sinkhorn.run_sinkhorn(coords, list(coords), image_hw, tomo_zyx, s.sinkhorn, device=device, log=log)
+        else:
+            result = mlesac.run_mlesac(coords, image_hw, s.mlesac, device=device, log=log)
+        status[s.init] = {"n_points": int(len(result.X_3d)), "stage_counts": result.stage_counts}
 
         x_init = geometry.center_to_corner_3d(result.X_3d, tomo_zyx) if len(result.X_3d) else np.empty((0, 3))
         inside = (
@@ -445,7 +450,7 @@ def run_tilt_series(
         )
         x_init = x_init[inside]
         status["n_points_inside_volume"] = int(len(x_init))
-        log(f"[{inputs.name}] {len(x_init)} of {len(result.X_3d)} MLESAC points inside the tomogram")
+        log(f"[{inputs.name}] {len(x_init)} of {len(result.X_3d)} {s.init} points inside the tomogram")
 
         ba_tilts = sorted(coords.keys())
         shifts0 = np.zeros((len(ba_tilts), 2), dtype=np.float32)
@@ -562,9 +567,9 @@ def run_tilt_series(
             if x_ba is None:
                 log(
                     f"[{inputs.name}] WARNING: bundle adjustment {ba_status['status']}: {ba_status['error']}. "
-                    "The particles are the MLESAC points and no refined .xf is written."
+                    "The particles are the initial points and no refined .xf is written."
                 )
-        ba_status["output_points_source"] = "bundle_adjustment" if x_ba is not None else "mlesac"
+        ba_status["output_points_source"] = "bundle_adjustment" if x_ba is not None else s.init
         ba_status["noise_model"] = noise_record
         status["ba"] = ba_status
 
