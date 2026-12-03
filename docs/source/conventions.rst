@@ -190,7 +190,7 @@ the picks matched to the particle (in the 2D picker's own units), ``rlnJoltResid
 pixels and ``rlnJoltMatchedTilts`` the number of tilts it is computed over.
 
 The residual is the RMS distance from the particle's projections to the nearest pick over the **matched tilts**:
-the tilts with a pick within the match distance (``--match_distance``, 12 px), which are the tilts bundle
+the tilts with a pick within the search radius (``--search_radius``, 12 px), which are the tilts bundle
 adjustment fits. Tilts where the 2D picker found nothing near the particle do not count against it. Versions before
 0.0.1 used the RMS over all tilts and dropped particles above 12 px; on EMPIAR-10499 (four pick sets) and both CZI
 cohorts that gate removed true particles without improving precision (a picker trained only on low tilts lost 12

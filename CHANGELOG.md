@@ -11,9 +11,13 @@ Changes in each JOLT release. Details are in the pull requests linked from each 
   XMLs (e.g. after Warp, M or MissAlignment).
 - `joint_optimize --write_xml` writes the refined alignment into copies of the Warp XMLs.
 - A warning when the Warp XMLs hold local alignments, which are not fully supported yet.
+- `joint_optimize --init_ba sinkhorn` starts bundle adjustment from Sinkhorn tracklets (the original JOLT
+  initialization) instead of MLESAC.
 
 ### Changed
 - `jolt import --xml_path` now also takes the alignment from those XMLs (it used to locate them only).
+- `joint_optimize --search_radius` (12 px) replaces `--mlesac_search_radius`, `--match_distance` and
+  `--fom_search_radius`; the figure of merit now uses 12 px instead of 10.
 - New `finetune` defaults for better recall (12 x 1000 steps, 64 units, learning rate 2e-4), and training
   is faster on densely labeled data.
 
