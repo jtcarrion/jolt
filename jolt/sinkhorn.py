@@ -790,6 +790,6 @@ def run_sinkhorn(
     log(
         f"Sinkhorn init: {counts['candidates']} candidate trajectories, {counts['pruned_by_residual']} over the "
         f"residual threshold, {counts['merged_components']} merges, {counts['disjoint_dropped']} dropped by "
-        f"disjointness, {len(points)} points (search radius {s.search_radius_px:g} px)"
+        f"disjointedness, {len(points)} points (search radius {s.search_radius_px:g} px)"
     )
     return SinkhornResult(X_3d=points, trajectories=zero + other, node_mapping=full_mapping, stage_counts=counts)
