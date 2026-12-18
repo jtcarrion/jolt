@@ -173,3 +173,68 @@ def test_train_script_rejects_unknown_modes():
     with pytest.raises(SystemExit):
         _topaz_train.main(["bogus"])
     assert _topaz_train.FAST_SAMPLER_TOPAZ_VERSION == "0.3.18"
+
+
+def _stock_pixels_given_radius(radius, dims=2):
+    """Topaz 0.3.18 stats.pixels_given_radius, which counts a 2D disc on a 3D grid."""
+    grid = np.linspace(-radius, radius, 2 * radius + 1)
+    xx, yy, zz = np.meshgrid(grid, grid, grid)
+    d2 = xx**2 + yy**2
+    if dims == 3:
+        d2 += zz**2
+    return (d2 <= radius**2).astype(int).sum()
+
+
+def _fake_topaz(monkeypatch, count):
+    import sys
+    import types
+
+    package, stats, training = (types.ModuleType(n) for n in ("topaz", "topaz.stats", "topaz.training"))
+    stats.pixels_given_radius = training.pixels_given_radius = count
+    package.stats, package.training = stats, training
+    for module in (package, stats, training):
+        monkeypatch.setitem(sys.modules, module.__name__, module)
+    return stats, training
+
+
+def test_label_disc_count_is_corrected_in_stock_topaz(monkeypatch):
+    from jolt import _topaz_train
+
+    stats, training = _fake_topaz(monkeypatch, _stock_pixels_given_radius)
+    assert stats.pixels_given_radius(3, 2) == 203  # the stock miscount
+    assert "corrected" in _topaz_train.fix_label_disc_count()
+    for module in (stats, training):
+        for radius in (1, 2, 3, 6, 8):
+            assert module.pixels_given_radius(radius, 2) == topaz.disc_pixels(radius)
+        assert module.pixels_given_radius(3, 3) == _stock_pixels_given_radius(3, 3) == 123
+
+
+def test_label_disc_count_leaves_a_correct_topaz_alone(monkeypatch):
+    from jolt import _topaz_train
+
+    def fixed(radius, dims=2):
+        return _topaz_fixed_disc(radius) if dims == 2 else _stock_pixels_given_radius(radius, 3)
+
+    stats, training = _fake_topaz(monkeypatch, fixed)
+    assert "not changed" in _topaz_train.fix_label_disc_count()
+    assert stats.pixels_given_radius is fixed and training.pixels_given_radius is fixed
+
+
+def test_label_fraction_guard():
+    assert topaz.label_fraction_problem(0.0321, 0.0321) is None
+    assert "--topaz_bin" in topaz.label_fraction_problem(7 * 0.0321, 0.0321)
+
+
+@pytest.mark.parametrize(("p_observed", "stops"), [(0.0321, False), (0.2247, True)])
+def test_train_stops_on_a_wrong_label_fraction(tmp_path, p_observed, stops):
+    """train() reads the label fraction that Topaz prints; a stand-in executable prints it here."""
+    executable = tmp_path / "topaz"
+    executable.write_text(f"#!/bin/sh\nprintf '0\\ttrain\\t{p_observed:.5e}\\t10\\t100\\n'\n")
+    executable.chmod(0o755)
+    info = topaz.train(
+        topaz.TopazInstall(str(executable), "0.3.18", None), tmp_path, tmp_path / "run", model="resnet16", units=64,
+        radius=3, pi=0.048, learning_rate=2e-4, minibatch_size=256, epoch_size=10, epochs=1, seed=0, device=-1,
+        p_expected=0.0321, log=lambda _: None,
+    )  # fmt: skip
+    assert info["p_observed"]["train"] == pytest.approx(p_observed)
+    assert bool(info["aborted"]) is stops

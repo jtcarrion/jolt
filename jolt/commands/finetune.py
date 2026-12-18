@@ -361,6 +361,7 @@ def main(args: argparse.Namespace) -> None:
         seed=args.seed,
         device=devices[0],
         select=args.select,
+        p_expected=prior["p_observed_estimate"],
         log=log,
     )
     info["class_prior"] = prior
@@ -382,7 +383,9 @@ def main(args: argparse.Namespace) -> None:
         "test_auprc_by_epoch": info["test_auprc_by_epoch"],
         "num_particles": prior["num_particles"],
         "pi": prior["pi"],
+        "p_observed": info["p_observed"].get("train"),
         "sampler": info["sampler"],
+        "label_pixel_count": info["label_pixel_count"],
         "topaz_version": install.version,
         "directory": str(out.resolve()),
     }

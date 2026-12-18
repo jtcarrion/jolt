@@ -11,6 +11,9 @@ file with the interpreter of the Topaz environment:
     follow the same distribution. The patch is applied only if Topaz is 0.3.18 and the stock method's source has
     the expected SHA-256; otherwise stock Topaz runs unchanged. Either way a ``[jolt]`` line says which.
 
+    Topaz 0.3.18 also counts the pixels of a 2D label disc on a 3D grid, (2r + 1) times too many, and subtracts the
+    resulting label fraction from pi. The count is corrected for this run (:func:`fix_label_disc_count`).
+
 ``python _topaz_train.py average <out.sav> <in1.sav> <in2.sav> ...``
     Uniform average of the floating-point parameters and buffers of several checkpoints of one run, saved as a
     whole Topaz model (usable by ``topaz extract`` and ``jolt detect_2d --weights``).
@@ -83,6 +86,32 @@ def apply_fast_sampler() -> str:
     return "fast sampler applied (O(1) positive-crop draw, same distribution)"
 
 
+def _disc_count_2d(radius) -> int:
+    """Pixels of a 2D disc: lattice points with x^2 + y^2 <= r^2."""
+    r = int(radius)
+    return sum(x * x + y * y <= radius**2 for x in range(-r, r + 1) for y in range(-r, r + 1))
+
+
+def fix_label_disc_count() -> str:
+    """Correct Topaz's 2D label-disc pixel count if it is wrong; return a one-line status message.
+
+    The function's behavior is tested, not Topaz's version, so a corrected Topaz is left alone. Nothing on disk
+    changes. ``topaz.training`` imports the function by name, so both modules are updated.
+    """
+    from topaz import stats, training
+
+    stock = stats.pixels_given_radius
+    if all(int(stock(r, 2)) == _disc_count_2d(r) for r in (1, 3)):
+        return "label pixel count: correct in this Topaz, not changed"
+
+    def pixels_given_radius(radius, dims=2):
+        return _disc_count_2d(radius) if dims == 2 else stock(radius, dims)
+
+    stats.pixels_given_radius = pixels_given_radius
+    training.pixels_given_radius = pixels_given_radius
+    return f"label pixel count: corrected for 2D images ({_disc_count_2d(3)} instead of {int(stock(3, 2))} at radius 3)"
+
+
 def average(out_path: str, paths: list[str]) -> None:
     """Average checkpoints of one Topaz run and save the result as a whole model."""
     import torch
@@ -121,6 +150,7 @@ def main(argv: list[str]) -> int:
         numpy.random.seed(seed)
         torch.manual_seed(seed)
         print(f"[jolt] {apply_fast_sampler()}", flush=True)
+        print(f"[jolt] {fix_label_disc_count()}", flush=True)
         sys.argv = topaz_argv(argv[2:])
         from topaz.main import main as topaz_main
 
