@@ -330,6 +330,7 @@ def averaged_epochs(epochs: int) -> list[int]:
     return list(range(int(epochs) - n + 1, int(epochs) + 1))
 
 
+_LABEL_COUNT_LINE = "[jolt] label pixel count: "
 _P_OBSERVED = re.compile(r"^#?\s*(\S+)\s+(train|test)\s+([0-9.eE+-]+)\s+(\d+)\s+(\d+)\s*$")
 
 
@@ -338,7 +339,8 @@ def disc_pixels(radius: int) -> int:
 
     Topaz 0.3.18's own ``stats.pixels_given_radius`` counts a 3D grid for 2D images, which makes the disc
     (2r + 1) times too large and the class prior pi as much too high. JOLT therefore computes pi itself
-    (:func:`class_prior`) and passes it to ``topaz train --pi``.
+    (:func:`class_prior`) and passes it to ``topaz train --pi``. Topaz's own count of the labeled fraction is
+    corrected in ``_topaz_train.py``.
     """
     g = np.arange(-int(radius), int(radius) + 1)
     return int(((g[:, None] ** 2 + g[None, :] ** 2) <= radius**2).sum())
@@ -351,6 +353,20 @@ def class_prior(num_particles: float, radius: int, mean_image_area: float) -> fl
     with the correct 2D disc size.
     """
     return float(num_particles) * disc_pixels(radius) / float(mean_image_area)
+
+
+def label_fraction_problem(p_observed: float, p_expected: float, tolerance: float = 0.05) -> str | None:
+    """Why training must stop if Topaz's labeled pixel fraction differs from JOLT's, or None if they agree.
+
+    Topaz trains on ``pi - p_observed``, so a wrong ``p_observed`` gives a wrong class prior without any error.
+    """
+    if abs(p_observed - p_expected) <= tolerance * p_expected:
+        return None
+    return (
+        f"Topaz counted a labeled pixel fraction of {p_observed:.4g}, but the labels cover {p_expected:.4g} "
+        f"({p_observed / p_expected:.1f}x). Topaz 0.3.18 miscounts 2D labels, and jolt corrects this only when it "
+        "finds the Python of the Topaz environment: give --topaz_bin <topaz_env>/bin/topaz"
+    )
 
 
 def checkpoint_path(models_dir: str | PathLike, epoch: int, epochs: int) -> Path:
@@ -484,6 +500,7 @@ def train(
     seed: int,
     device: int,
     select: str = "average",
+    p_expected: float | None = None,
     log=print,
 ) -> dict:
     """Run ``topaz train`` on tables made by :func:`write_training_files` and choose the weights to use.
@@ -501,14 +518,15 @@ def train(
 
     If Topaz's interpreter is unknown (no seeding, no sampler patch, no averaging) ``average`` falls back to
     ``last``. Training stops at once if Topaz reports that no labeled region was observed on the training split (a
-    sign that image names and label names do not match), or that it switched GE-binomial to PN because pi does not
-    exceed the observed label fraction.
+    sign that image names and label names do not match), that its label fraction differs from ``p_expected`` (JOLT's
+    own count), or that it switched GE-binomial to PN because pi does not exceed the observed label fraction.
 
     Returns
     -------
     dict
         ``model`` (path of the selected model, or None), ``selection``, ``selected_epochs``, ``final_model``,
-        ``best_auprc_epoch``, ``test_auprc_by_epoch``, ``sampler``, ``pi``, ``p_observed``, ``returncode``,
+        ``best_auprc_epoch``, ``test_auprc_by_epoch``, ``sampler``, ``label_pixel_count``,
+        ``pi``, ``p_observed``, ``returncode``,
         ``aborted``, ``warnings`` and ``command``.
     """
     if select not in SELECT_RULES:
@@ -525,6 +543,7 @@ def train(
     info: dict = {
         "p_observed": {}, "warnings": [], "aborted": None, "pi": pi, "command": " ".join(command),
         "sampler": "stock (Topaz interpreter unknown)" if not topaz.python else None,
+        "label_pixel_count": "not checked (Topaz interpreter unknown)" if not topaz.python else None,
     }  # fmt: skip
     with open(run_dir / "topaz_train.log", "w") as handle:
         handle.write("$ " + " ".join(command) + "\n")
@@ -542,7 +561,15 @@ def train(
                     info["aborted"] = "p_observed = 0 on the training split (image names do not match the labels)"
                     proc.kill()
                     break
-            if line.startswith("[jolt] "):
+                if split == "train" and p_expected:
+                    info["aborted"] = label_fraction_problem(p_obs, p_expected)
+                    if info["aborted"]:
+                        proc.kill()
+                        break
+            if line.startswith(_LABEL_COUNT_LINE):
+                info["label_pixel_count"] = line[len(_LABEL_COUNT_LINE) :].strip()
+                log(f"Topaz label pixel count: {info['label_pixel_count']}")
+            elif line.startswith("[jolt] "):
                 info["sampler"] = line[len("[jolt] ") :].strip()
                 log(f"Topaz {info['sampler']}")
             if line.startswith("WARNING"):
@@ -550,7 +577,7 @@ def train(
                 if "setting method to PN" in line:
                     info["aborted"] = (
                         f"Topaz switched GE-binomial to PN because pi = {pi:.4g} does not exceed the observed label "
-                        "fraction; raise --num_particles"
+                        "fraction it counted" + (f" (expected {p_expected:.4g})" if p_expected else "")
                     )
                     proc.kill()
                     break

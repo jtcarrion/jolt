@@ -27,6 +27,7 @@ Changes in each JOLT release. Details are in the pull requests linked from each 
 - Warp output frame: tilt series leveled with `ts_autolevel` are now handled.
 - `--iter` with picks made on the aligned stack applied the alignment correction twice.
 - `finetune` passed Topaz a class prior that was too large.
+- `finetune` stopped at its default settings with a standard Topaz 0.3.18 install ("raise --num_particles").
 
 ## [v0.0.1_beta] — 2026-10-17
 
