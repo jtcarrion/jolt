@@ -12,7 +12,8 @@ Changes in each JOLT release. Details are in the pull requests linked from each 
 - `joint_optimize --write_xml` writes the refined alignment into copies of the Warp XMLs.
 - A warning when the Warp XMLs hold local alignments, which are not fully supported yet.
 - `joint_optimize --init_ba sinkhorn` starts bundle adjustment from Sinkhorn tracklets (the original JOLT
-  initialization) instead of MLESAC.
+  initialization) instead of MLESAC. `--short_tilts` and `--off_axis_tilt_centers` set its tilt windows (e.g. for coarse
+  tilt steps), and `--cosine_stretch` improves matching far from the tilt axis.
 
 ### Changed
 - `jolt import --xml_path` now also takes the alignment from those XMLs (it used to locate them only).

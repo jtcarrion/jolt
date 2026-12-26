@@ -1,15 +1,19 @@
 """Build 3D particle hypotheses from 2D picks by Sinkhorn matching of tilt pairs (the original JOLT "tracklet" init).
 
-A faithful port of the initialization in the original ``particle_picker`` pipeline (``sinkhorn_matching.py``), as run
+A port of the initialization in the original ``particle_picker`` pipeline (``sinkhorn_matching.py``), as run
 for the CZI DS-10441 benchmark arm ``mergefix_topaz_q25_r5`` (``--search_radius 10 --short_tilts 7
 --off_axis_tilt_centers 6,-6,-12,12 --off_axis_merge_radius_3d 5 --residual_threshold 12 --length_thresh 3``,
-``--disjoint_policy drop``, no EM expansion). Only the code that recipe runs is ported; behavior, including known
-quirks, is kept so the 3D points match the original. Stages:
+``--disjoint_policy drop``, no EM expansion), with the optional cosine stretch (``--use_cosine_stretch``) and the robust
+triangulation of trajectories without a near-zero view (``--pre_ba_em_expand``) of its other recipes. Two deliberate
+differences from the original: the search region is a circle (it was an ellipse), and only reciprocal matches are used
+(``--clean_match_graph``, off by default there). Stages:
 
 1. **Pairwise matching.** Every ordered pair of tilts within ``+-short_tilts`` of 0 is matched with an entropic
-   (Sinkhorn) assignment with a dustbin row and column. The cost is the squared elliptical distance (wider across the
-   tilt axis), ``max(d)^2 + 10`` outside the ellipse, and 2.25 for the dustbin.
-2. **Match graph.** For each pick, the argmax of its row (and column) in each pair, dustbin included.
+   (Sinkhorn) assignment with a dustbin row and column. The cost is the squared distance in units of the search
+   radius, ``max(d)^2 + 10`` outside the radius, and 2.25 for the dustbin. With ``cosine_stretch`` the picks are first
+   moved to where a particle at z = 0 appears in the other tilt.
+2. **Match graph.** For each pick, the argmax of its row (and column) in each pair, dustbin included. A match is kept
+   only if it is reciprocal: each of the two picks is the other's best match.
 3. **Trajectories.** Picks on the flattest tilt with at least ``min_seed_matches`` matches seed a trajectory of their
    direct matches (one pick per tilt, each pick used once). A second pass seeds on the non-zero tilts, nearest to 0
    first, and keeps the trajectories without a near-zero view.
@@ -19,8 +23,8 @@ quirks, is kept so the 3D points match the original. Stages:
    Candidates whose 3D points lie within ``merge_radius_3d`` are merged (same-tilt conflicts go to the trajectory
    with the lowest residual) and kept if the merge fits. Finally each pick is kept by one trajectory only (the best
    fitting); a trajectory that lost picks is re-triangulated and dropped if it no longer fits.
-6. **Triangulation.** Trajectories with at least ``min_length`` tilts are triangulated: with a view within
-   ``zero_tilt_tol_deg`` of 0 by an anchored robust (Huber IRLS) solve, otherwise by weighted least squares.
+6. **Triangulation.** Trajectories with at least ``min_length`` tilts are triangulated by a robust (Huber IRLS) solve,
+   anchored to the view within ``zero_tilt_tol_deg`` of 0 if there is one.
 
 The picks passed in must already be in the aligned frame. Points are returned in JOLT's centered 3D frame.
 """
@@ -47,6 +51,7 @@ class SinkhornSettings:
     search_radius_px: float = DEFAULT_SEARCH_RADIUS_PX
     short_tilts_deg: float = 7.0  # half-width of the central window and of every off-axis window
     off_axis_centers_deg: tuple[float, ...] = (6.0, -6.0, -12.0, 12.0)
+    cosine_stretch: bool = False  # correct x for the tilt difference (at z = 0) before matching two tilts
     merge_radius_3d_px: float = 5.0
     residual_threshold_px: float = 12.0
     min_length: int = 3  # tilts per trajectory for the final triangulation
@@ -57,8 +62,7 @@ class SinkhornSettings:
     max_iterations: int = 1000
     convergence_delta: float = 0.01
     check_interval: int = 25
-    z_uncertainty_factor: float = 0.1
-    tilt_uncertainty_factor: float = 0.05
+    reciprocal: bool = True  # keep only matches where each pick is the other's best match
     window_tol_deg: float = 0.11
     zero_tilt_tol_deg: float = 0.5
     weight_decay_per_deg: float = 0.1
@@ -141,22 +145,24 @@ def sinkhorn_normalization(
     return normalized
 
 
-def _elliptical_radii(search_radius, tilt1, tilt2, s: SinkhornSettings) -> tuple[float, float]:
-    """Search ellipse radii (x across the tilt axis, y along it) for matching tilt1 to tilt2 (z estimate 0)."""
-    tilt_diff = abs(tilt2 - tilt1)
-    avg_tilt = (abs(tilt1) + abs(tilt2)) / 2.0
-    base_uncertainty = s.tilt_uncertainty_factor * (tilt_diff + avg_tilt) + s.z_uncertainty_factor * 0.0
-    cos1, cos2 = abs(np.cos(np.radians(tilt1))), abs(np.cos(np.radians(tilt2)))
-    max_x_stretch = max(1.0 / cos1 if cos1 > 0.1 else 10.0, 1.0 / cos2 if cos2 > 0.1 else 10.0)
-    y_stretch = 1.0 + s.tilt_uncertainty_factor * tilt_diff * 0.5
-    min_radius = search_radius * 0.5
-    radius_x = max(search_radius * max_x_stretch + base_uncertainty, min_radius)
-    radius_y = max(search_radius * y_stretch + base_uncertainty * 0.5, min_radius)
-    return radius_x, radius_y
+def cosine_stretch(xy: torch.Tensor, tilt1: float, tilt2: float, image_width: int) -> torch.Tensor:
+    """Move ``(n, 2)`` corner-frame picks of tilt1 to tilt2 for particles at z = 0: ``x`` scales about the tilt axis."""
+    center = (image_width - 1) / 2.0
+    cos1, cos2 = np.cos(np.radians(tilt1)), np.cos(np.radians(tilt2))
+    mapped = xy.clone()
+    mapped[:, 0] = (xy[:, 0] - center) * float(cos2 / cos1 if abs(cos1) > 1e-6 else 1.0) + center
+    return mapped
 
 
-def match_tilt_pairs(coords_by_tilt: dict, s: SinkhornSettings, device: torch.device) -> dict:
-    """Soft assignment matrices ``{(tilt1, tilt2): (m + 1, n + 1) CPU tensor}`` for every ordered pair of tilts."""
+def match_tilt_pairs(
+    coords_by_tilt: dict, s: SinkhornSettings, device: torch.device, image_width: int | None = None
+) -> dict:
+    """Soft assignment matrices ``{(tilt1, tilt2): (m + 1, n + 1) CPU tensor}`` for every ordered pair of tilts.
+
+    ``image_width`` (aligned tilt image, pixels) is needed with ``cosine_stretch``.
+    """
+    if s.cosine_stretch and image_width is None:
+        raise ValueError("cosine_stretch needs the image width")
     soft_assignments = {}
     dustbin_cost = None
     for tilt1, particles1 in coords_by_tilt.items():
@@ -165,12 +171,14 @@ def match_tilt_pairs(coords_by_tilt: dict, s: SinkhornSettings, device: torch.de
                 continue
             p1 = torch.as_tensor(particles1, dtype=torch.float32)
             p2 = torch.as_tensor(particles2, dtype=torch.float32)
-            mapped = p1[:, :2].to(device=device, dtype=torch.float32)  # aligned frame: identity map between tilts
+            mapped = p1[:, :2]
+            if s.cosine_stretch:
+                mapped = cosine_stretch(mapped, tilt1, tilt2, image_width)
+            mapped = mapped.to(device=device, dtype=torch.float32)
             p2_xy = p2[:, :2].to(device=device, dtype=torch.float32)
-            radius_x, radius_y = _elliptical_radii(s.search_radius_px, tilt1, tilt2, s)
             dx = mapped[:, 0:1] - p2_xy[None, :, 0]
             dy = mapped[:, 1:2] - p2_xy[None, :, 1]
-            dists = torch.sqrt((dx / radius_x) ** 2 + (dy / radius_y) ** 2)  # in units of the ellipse
+            dists = torch.sqrt(dx**2 + dy**2) / s.search_radius_px  # in units of the search radius
             m, n = dists.shape
             d2 = dists**2
             if dustbin_cost is None:
@@ -242,6 +250,25 @@ def track_top_matches(soft_assignments: dict, node_mapping, device: torch.device
                     match = indices1[j] if j < len(indices1) else -1
                     tracking[indices2[i]][tilt1] = (match, j, bool(dustbin[i].item()), float(top_prob[i].item()))
     return tracking
+
+
+def keep_reciprocal(tracking: dict, node_mapping) -> tuple[dict, int, int]:
+    """Turn every match that is not reciprocal into a dustbin match; return the new graph, matches kept and removed."""
+    cleaned, kept, removed = {}, 0, 0
+    for gid, matches in tracking.items():
+        tilt = node_mapping[gid][0]
+        cleaned[gid] = {}
+        for other_tilt, entry in matches.items():
+            match, local, is_dustbin, prob = entry
+            if not is_dustbin and match != -1:
+                back = tracking.get(match, {}).get(tilt)
+                if back is not None and not back[2] and back[0] == gid:
+                    kept += 1
+                else:
+                    removed += 1
+                    entry = (-1, local, True, prob)
+            cleaned[gid][other_tilt] = entry
+    return cleaned, kept, removed
 
 
 def track_stats(tracking: dict) -> dict:
@@ -344,11 +371,17 @@ def has_zero_view(trajectory, node_mapping, tol_deg: float) -> bool:
     return any(abs(float(node_mapping[gid][0])) <= tol_deg for gid in trajectory)
 
 
-def _window_trajectories(coords_window: dict, s: SinkhornSettings, device, seed_tilt=None):
+def _window_trajectories(
+    coords_window: dict, s: SinkhornSettings, device, image_width: int, counts: dict, seed_tilt=None
+):
     """Run steps 1-3 on one tilt window; return its trajectories (window ids) and the window's node mapping."""
-    soft = match_tilt_pairs(coords_window, s, device)
+    soft = match_tilt_pairs(coords_window, s, device, image_width)
     node_mapping = build_node_mapping(coords_window)
     tracking = track_top_matches(soft, node_mapping, device)
+    if s.reciprocal:
+        tracking, kept, removed = keep_reciprocal(tracking, node_mapping)
+        counts["matches_reciprocal"] = counts.get("matches_reciprocal", 0) + kept
+        counts["matches_not_reciprocal"] = counts.get("matches_not_reciprocal", 0) + removed
     stats = track_stats(tracking)
     return (
         extract_trajectories(tracking, stats, node_mapping, coords_window, s, seed_tilt),
@@ -435,8 +468,8 @@ def _rmse_per_point(xy, angles, points):
         return np.sqrt(np.where(count > 0, sq / count, 0.0))
 
 
-def triangulate_zero_anchored(xy: np.ndarray, angles_deg: np.ndarray, s: SinkhornSettings) -> np.ndarray:
-    """Robust triangulation for trajectories with a view near 0 deg (the original ``..._zero_anchor_robust``).
+def triangulate_robust(xy: np.ndarray, angles_deg: np.ndarray, s: SinkhornSettings) -> np.ndarray:
+    """Robust triangulation (the original ``reconstruct_y_axis_with_zero_anchor_robust``).
 
     With the flattest tilt (within ``zero_tilt_tol_deg``) among the views: ``y`` from that view and ``(x, z)`` on
     the line that reproduces its ``u`` exactly, the position along the line from the other views by Huber IRLS plus
@@ -729,10 +762,21 @@ def run_sinkhorn(
                 out.append(mapped)
         return out
 
-    # Central window: seeded at the flattest tilt, then on the non-zero tilts.
     c = s.short_tilts_deg
     central = {k: v for k, v in coords_by_tilt.items() if -c <= k <= c}
-    first, mapping, (tracking, stats) = _window_trajectories(central, s, device)
+    windows = []
+    for center in s.off_axis_centers_deg:
+        lo, hi = center - c - s.window_tol_deg, center + c + s.window_tol_deg
+        windows.append((center, {float(k): v for k, v in coords_by_tilt.items() if lo <= float(k) <= hi}))
+    most = max(len(w) for w in [central, *(w for _, w in windows)])
+    if most <= s.min_seed_matches:
+        raise ValueError(
+            f"Sinkhorn init: the tilt windows hold at most {most} tilts and need {s.min_seed_matches + 1}; "
+            f"use a larger --short_tilts (now {c:g} degrees)"
+        )
+
+    # Central window: seeded at the flattest tilt, then on the non-zero tilts.
+    first, mapping, (tracking, stats) = _window_trajectories(central, s, device, image_dims_hw[1], counts)
     used = set().union(*first) if first else set()
     second = extract_nonzero_trajectories(tracking, stats, mapping, s, used)
     second = [t for t in second if not has_zero_view(t, mapping, s.zero_tilt_tol_deg)]
@@ -743,12 +787,10 @@ def run_sinkhorn(
         if frozenset(trajectory) not in seen:
             seen.add(frozenset(trajectory))
             candidates.append(trajectory)
-    for center in s.off_axis_centers_deg:
-        lo, hi = center - c - s.window_tol_deg, center + c + s.window_tol_deg
-        window = {float(k): v for k, v in coords_by_tilt.items() if lo <= float(k) <= hi}
+    for center, window in windows:
         if len(window) < 2:
             continue
-        local, local_mapping, _ = _window_trajectories(window, s, device, seed_tilt=center)
+        local, local_mapping, _ = _window_trajectories(window, s, device, image_dims_hw[1], counts, seed_tilt=center)
         for trajectory in to_full(local, local_mapping):
             if frozenset(trajectory) not in seen:
                 seen.add(frozenset(trajectory))
@@ -778,14 +820,10 @@ def run_sinkhorn(
     zero, other = [t for t in zero if long_enough(t)], [t for t in other if long_enough(t)]
     all_tilts = sorted(set(tilt_angles))
     angles = np.array(all_tilts, dtype=np.float32)
-    parts = []
-    if zero:
-        xy = _observation_matrix(zero, full_mapping, coords_by_tilt, all_tilts, image_dims_hw)
-        parts.append(triangulate_zero_anchored(xy, angles, s))
-    if other:
-        xy = _observation_matrix(other, full_mapping, coords_by_tilt, all_tilts, image_dims_hw)
-        parts.append(triangulate_least_squares(xy, angles, s.weight_decay_per_deg)[0])
-    points = np.vstack(parts) if parts else np.empty((0, 3))
+    points = np.empty((0, 3))
+    if zero or other:
+        xy = _observation_matrix(zero + other, full_mapping, coords_by_tilt, all_tilts, image_dims_hw)
+        points = triangulate_robust(xy, angles, s)
     counts["triangulated"] = int(len(points))
     log(
         f"Sinkhorn init: {counts['candidates']} candidate trajectories, {counts['pruned_by_residual']} over the "
