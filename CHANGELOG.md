@@ -2,7 +2,7 @@
 
 Changes in each JOLT release. Details are in the pull requests linked from each release on GitHub.
 
-## [v0.1.0] — not yet released
+## [v0.1.0] — 2026-12-27
 
 ### Added
 - `finetune --select` chooses which model `detect_2d` uses (default: the average of the last epochs).
@@ -12,13 +12,16 @@ Changes in each JOLT release. Details are in the pull requests linked from each 
 - `joint_optimize --write_xml` writes the refined alignment into copies of the Warp XMLs.
 - A warning when the Warp XMLs hold local alignments, which are not fully supported yet.
 - `joint_optimize --init_ba sinkhorn` starts bundle adjustment from Sinkhorn tracklets (the original JOLT
-  initialization) instead of MLESAC.
+  initialization) instead of MLESAC. `--short_tilts` and `--off_axis_tilt_centers` set its tilt windows (e.g. for coarse
+  tilt steps), and `--cosine_stretch` improves matching far from the tilt axis.
 
 ### Changed
 - `jolt import --xml_path` now also takes the alignment from those XMLs (it used to locate them only).
 - `joint_optimize --search_radius` (12 px) replaces `--mlesac_search_radius`, `--match_distance` and
   `--fom_search_radius`; the figure of merit now uses 12 px instead of 10.
-- New `finetune` defaults for better recall (12 x 1000 steps, 64 units, learning rate 2e-4), and training
+- `joint_optimize` now refines against the nearest pick by default (`--ba_loss nearest`); `--ba_loss evidence` selects
+  the mixture loss.
+- New `finetune` defaults (12 x 1000 steps, 64 units, learning rate 2e-4, tilts within 30 degrees), and training
   is faster on densely labeled data.
 
 ### Fixed

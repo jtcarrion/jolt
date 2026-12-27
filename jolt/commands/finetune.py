@@ -62,7 +62,7 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
     training.add_argument(
         "--max_abs_angle",
         type=float,
-        default=40.0,
+        default=30.0,
         help="use only tilt images whose absolute tilt angle is <= this (degrees)",
     )
     training.add_argument(

@@ -40,8 +40,8 @@ jolt joint_optimize <project>
 ```
 
 
-**Status:** pre-release (0.0.x). The commands are implemented and validated against the original research
-code on the CZI DS-10441 benchmark; interfaces may still change.
+**Status:** research software under active development. Changes in each release are listed in the
+[changelog](CHANGELOG.md).
 
 ## License
 

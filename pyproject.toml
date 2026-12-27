@@ -31,7 +31,7 @@ dependencies = [
     "starfile>=0.5.13",
     "imodmodel>=0.1.0",
     "threadpoolctl",
-    "warpxmlfile @ git+https://github.com/jtcarrion/warpxmlfile.git",
+    "warpxmlfile @ git+https://github.com/jtcarrion/warpxmlfile.git@b91370dbd6a70f8b1644fc8a8e07182351403d45",
 ]
 
 [project.optional-dependencies]

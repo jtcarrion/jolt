@@ -3,7 +3,7 @@
 Two losses are available (``BundleAdjustmentSettings.loss``); both keep the quadratic penalties that hold the
 shifts and the points near their starting values.
 
-``evidence`` (default)
+``evidence``
     MLESAC's per-view evidence (:func:`jolt.mlesac.mlesac_view_logratio`) evaluated on the moving parameters,
     with the nearest pick replaced by the sum over every pick within ``max_match_distance``::
 
@@ -20,7 +20,7 @@ shifts and the points near their starting values.
     within the radius of each projection) are refreshed at every outer LBFGS step and are a fixed sparsity
     pattern inside a step.
 
-``nearest`` (the previous behavior)
+``nearest`` (default)
     At every evaluation each projected point is matched to its nearest 2D pick in that tilt, within
     ``max_match_distance``, with a Huber (smooth L1) loss on the residual length. The loss changes in steps
     whenever a match switches, so LBFGS uses a strong-Wolfe line search (every accepted step must decrease the
@@ -55,7 +55,7 @@ LOSSES = ("evidence", "nearest")
 class BundleAdjustmentSettings:
     """Parameters of the bundle adjustment (see the module docstring for the two losses)."""
 
-    loss: str = "evidence"
+    loss: str = "nearest"
     gamma: float = 0.7  # evidence: detection probability of a particle per tilt (MLESAC's gamma)
     sigma_px: float = 2.5  # evidence: pick localization scale; 2.0-2.9 px measured on CZI DS-10441
     border_width_px: float = 3.0  # evidence: width of the soft in-image indicator

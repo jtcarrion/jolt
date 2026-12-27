@@ -91,7 +91,7 @@ def test_cli_defaults_follow_the_benchmark():
     a = add_args().parse_args(["proj", "--labels_2d", "x.star", "--heldout_ts", "TS_1"])
     assert (a.epochs, a.epoch_size, a.learning_rate, a.units, a.minibatch_size) == (12, 1000, 2e-4, 64, 256)
     assert a.num_particles is None and a.num_particles_factor == 1.5
-    assert (a.radius, a.max_abs_angle, a.model, a.select) == (3, 40.0, "resnet16", "average")
+    assert (a.radius, a.max_abs_angle, a.model, a.select) == (3, 30.0, "resnet16", "average")
 
 
 @pytest.mark.parametrize(

@@ -60,16 +60,36 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         help="how far a pick can be from where its particle projects (pixels), used when building the 3D "
         "hypotheses, in bundle adjustment and for the figure of merit",
     )
+    optimization.add_argument(
+        "--short_tilts",
+        type=float,
+        default=None,
+        help="sinkhorn only: match picks between tilts within this many degrees of 0 and of each "
+        "--off_axis_tilt_centers (default: 7). Every window needs at least 4 tilts, so increase it for coarse tilt "
+        "steps, e.g. 20 for 10-degree steps",
+    )
+    optimization.add_argument(
+        "--off_axis_tilt_centers",
+        type=_angle_list,
+        default=None,
+        help="sinkhorn only: centers of the additional tilt windows in degrees, e.g. 20,-20,40,-40, or none "
+        "(default: every tilt from -30 to 30)",
+    )
+    optimization.add_argument(
+        "--cosine_stretch",
+        action="store_true",
+        help="sinkhorn only: correct pick positions for the tilt difference before matching two tilts; helps with "
+        "particles far from the tilt axis and wide tilt windows",
+    )
     # Per-stage overrides of --search_radius (hidden; for experiments).
     for flag in ("--mlesac_search_radius", "--sinkhorn_search_radius", "--match_distance", "--fom_search_radius"):
         optimization.add_argument(flag, type=float, default=None, help=argparse.SUPPRESS)
     optimization.add_argument(
         "--ba_loss",
         choices=["evidence", "nearest"],
-        default="evidence",
-        help="bundle-adjustment loss: evidence = MLESAC's mixture evidence summed over the picks within "
-        "--search_radius (smooth, no match switching; the default); nearest = Huber loss on the nearest pick "
-        "(the behavior before the evidence loss)",
+        default="nearest",
+        help="bundle-adjustment loss: nearest = distance from each projected particle to its nearest pick (default); "
+        "evidence = mixture likelihood over all picks within --search_radius",
     )
     optimization.add_argument(
         "--ba_sigma",
@@ -165,6 +185,34 @@ def _auto_or_float(value: str):
         return float(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"expected 'auto' or a number, got {value!r}") from exc
+
+
+def _angle_list(value: str) -> tuple[float, ...]:
+    """Argument type: comma-separated angles, or the word ``none``."""
+    if value.strip().lower() == "none":
+        return ()
+    try:
+        return tuple(float(v) for v in value.split(","))
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected angles like 20,-20 or 'none', got {value!r}") from exc
+
+
+def sinkhorn_settings(args: argparse.Namespace, search_radius: float):
+    """``SinkhornSettings`` from the command line; its options are refused with another ``--init_ba``."""
+    from jolt.sinkhorn import SinkhornSettings
+
+    options = {}
+    if args.short_tilts is not None:
+        options["short_tilts_deg"] = args.short_tilts
+    if args.off_axis_tilt_centers is not None:
+        options["off_axis_centers_deg"] = args.off_axis_tilt_centers
+    if args.cosine_stretch:
+        options["cosine_stretch"] = True
+    if options and args.init_ba != "sinkhorn":
+        raise SystemExit("--short_tilts, --off_axis_tilt_centers and --cosine_stretch need --init_ba sinkhorn")
+    if args.short_tilts is not None and args.short_tilts <= 0:
+        raise SystemExit("--short_tilts must be a positive number of degrees")
+    return SinkhornSettings(search_radius_px=search_radius, **options)
 
 
 def current_deselection(name: str, entry: dict) -> tuple[tuple[int, ...], int | None, str | None]:
@@ -270,7 +318,6 @@ def main(args: argparse.Namespace) -> None:
     from jolt.bundle_adjustment import BundleAdjustmentSettings
     from jolt.io import config
     from jolt.mlesac import MlesacSettings
-    from jolt.sinkhorn import SinkhornSettings
     from jolt.utils import FileLog, parse_name_list
 
     project_dir = Path(args.project_dir)
@@ -311,7 +358,7 @@ def main(args: argparse.Namespace) -> None:
     settings = pipeline.JointOptimizeSettings(
         init=args.init_ba,
         mlesac=MlesacSettings(search_radius_px=radii["mlesac_search_radius"]),
-        sinkhorn=SinkhornSettings(search_radius_px=radii["sinkhorn_search_radius"]),
+        sinkhorn=sinkhorn_settings(args, radii["sinkhorn_search_radius"]),
         noise_sigma_px=None if args.ba_sigma == "auto" else float(args.ba_sigma),
         noise_gamma=None if args.ba_gamma == "auto" else float(args.ba_gamma),
         bundle=BundleAdjustmentSettings(
@@ -384,7 +431,15 @@ def main(args: argparse.Namespace) -> None:
         log(warning)
     log(f"output frame: {args.output_frame}")
     if args.init_ba == "sinkhorn":
-        log("initialization: sinkhorn")
+        s = settings.sinkhorn
+        if s.off_axis_centers_deg is None:
+            centers = f"every tilt from -{s.max_center_deg:g} to {s.max_center_deg:g} deg"
+        else:
+            centers = ",".join(f"{a:g}" for a in (0.0, *s.off_axis_centers_deg)) + " deg"
+        log(
+            f"initialization: sinkhorn (tilt windows +-{s.short_tilts_deg:g} deg around {centers}; "
+            f"cosine stretch {'on' if s.cosine_stretch else 'off'})"
+        )
     for note in settings_notes:
         log(note)
     if args.output_frame == "warp" and no_dims:
