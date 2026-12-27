@@ -2,7 +2,7 @@
 
 Changes in each JOLT release. Details are in the pull requests linked from each release on GitHub.
 
-## [v0.1.0] — not yet released
+## [v0.1.0] — 2026-12-27
 
 ### Added
 - `finetune --select` chooses which model `detect_2d` uses (default: the average of the last epochs).
