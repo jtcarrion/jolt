@@ -152,3 +152,18 @@ def test_search_region_is_a_circle():
         row[name] = match_tilt_pairs(picks, s, torch.device("cpu"))[(40.0, 43.0)][0]
     assert torch.allclose(row["x"], row["y"])
     assert row["x"][0] > 1e-2 and row["outside"][0] < 1e-3
+
+
+def test_default_windows_center_on_every_tilt_within_30_degrees():
+    from jolt.sinkhorn import window_centers
+
+    fine = window_centers(np.arange(-45, 46, 3), SinkhornSettings())
+    assert fine == tuple(float(t) for t in range(-30, 31, 3) if t != 0)  # 0 is the central window
+    assert window_centers([-40.0, -30.02, -10.0, 0.4, 10.0, 30.05, 31.0], SinkhornSettings()) == (
+        -30.02,
+        -10.0,
+        10.0,
+        30.05,
+    )
+    assert window_centers([-10.0, 0.0, 10.0], SinkhornSettings(off_axis_centers_deg=(20.0,))) == (20.0,)
+    assert window_centers([-10.0, 0.0, 10.0], SinkhornSettings(off_axis_centers_deg=())) == ()

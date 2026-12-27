@@ -4,9 +4,10 @@ A port of the initialization in the original ``particle_picker`` pipeline (``sin
 for the CZI DS-10441 benchmark arm ``mergefix_topaz_q25_r5`` (``--search_radius 10 --short_tilts 7
 --off_axis_tilt_centers 6,-6,-12,12 --off_axis_merge_radius_3d 5 --residual_threshold 12 --length_thresh 3``,
 ``--disjoint_policy drop``, no EM expansion), with the optional cosine stretch (``--use_cosine_stretch``) and the robust
-triangulation of trajectories without a near-zero view (``--pre_ba_em_expand``) of its other recipes. Two deliberate
-differences from the original: the search region is a circle (it was an ellipse), and only reciprocal matches are used
-(``--clean_match_graph``, off by default there). Stages:
+triangulation of trajectories without a near-zero view (``--pre_ba_em_expand``) of its other recipes. Three deliberate
+differences from the original: the search region is a circle (it was an ellipse), only reciprocal matches are used
+(``--clean_match_graph``, off by default there), and every tilt within 30 degrees of 0 is a window center (it was 6, -6,
+-12, 12). Stages:
 
 1. **Pairwise matching.** Every ordered pair of tilts within ``+-short_tilts`` of 0 is matched with an entropic
    (Sinkhorn) assignment with a dustbin row and column. The cost is the squared distance in units of the search
@@ -18,7 +19,7 @@ differences from the original: the search region is a circle (it was an ellipse)
    direct matches (one pick per tilt, each pick used once). A second pass seeds on the non-zero tilts, nearest to 0
    first, and keeps the trajectories without a near-zero view.
 4. **Off-axis passes.** Steps 1-3 (first pass only, seeded at the tilt nearest the center) in windows of
-   ``+-short_tilts`` around each of ``off_axis_centers``.
+   ``+-short_tilts`` around each of ``off_axis_centers`` (default: every other tilt within ``max_center`` of 0).
 5. **Merge.** Every candidate is triangulated alone and dropped if its residual exceeds ``residual_threshold``.
    Candidates whose 3D points lie within ``merge_radius_3d`` are merged (same-tilt conflicts go to the trajectory
    with the lowest residual) and kept if the merge fits. Finally each pick is kept by one trajectory only (the best
@@ -46,11 +47,12 @@ DEFAULT_SEARCH_RADIUS_PX = 12.0
 
 @dataclass
 class SinkhornSettings:
-    """Parameters of the Sinkhorn initialization (defaults: the original CZI benchmark recipe, except the radius)."""
+    """Parameters of the Sinkhorn initialization (see the module docstring for the differences from the original)."""
 
     search_radius_px: float = DEFAULT_SEARCH_RADIUS_PX
     short_tilts_deg: float = 7.0  # half-width of the central window and of every off-axis window
-    off_axis_centers_deg: tuple[float, ...] = (6.0, -6.0, -12.0, 12.0)
+    off_axis_centers_deg: tuple[float, ...] | None = None  # None: every tilt within max_center_deg of 0
+    max_center_deg: float = 30.0
     cosine_stretch: bool = False  # correct x for the tilt difference (at z = 0) before matching two tilts
     merge_radius_3d_px: float = 5.0
     residual_threshold_px: float = 12.0
@@ -80,6 +82,18 @@ class SinkhornResult:
     trajectories: list[set[int]]  # global pick ids (index into node_mapping) per point
     node_mapping: list[tuple[float, int]]
     stage_counts: dict[str, int] = field(default_factory=dict)
+
+
+def window_centers(tilts, s: SinkhornSettings) -> tuple[float, ...]:
+    """Centers of the off-axis windows: the given ones, or every tilt within ``max_center_deg`` of 0.
+
+    The flattest tilt is left out of the default because the central window already seeds on it.
+    """
+    if s.off_axis_centers_deg is not None:
+        return tuple(s.off_axis_centers_deg)
+    tilts = sorted(float(t) for t in tilts)
+    flattest = min(tilts, key=abs, default=None)
+    return tuple(t for t in tilts if abs(t) <= s.max_center_deg + s.window_tol_deg and t != flattest)
 
 
 # ----------------------------------------------------------------------------------------------------------------
@@ -765,7 +779,7 @@ def run_sinkhorn(
     c = s.short_tilts_deg
     central = {k: v for k, v in coords_by_tilt.items() if -c <= k <= c}
     windows = []
-    for center in s.off_axis_centers_deg:
+    for center in window_centers(coords_by_tilt, s):
         lo, hi = center - c - s.window_tol_deg, center + c + s.window_tol_deg
         windows.append((center, {float(k): v for k, v in coords_by_tilt.items() if lo <= float(k) <= hi}))
     most = max(len(w) for w in [central, *(w for _, w in windows)])

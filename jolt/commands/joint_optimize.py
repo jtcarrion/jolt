@@ -73,7 +73,7 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
         type=_angle_list,
         default=None,
         help="sinkhorn only: centers of the additional tilt windows in degrees, e.g. 20,-20,40,-40, or none "
-        "(default: 6,-6,-12,12)",
+        "(default: every tilt from -30 to 30)",
     )
     optimization.add_argument(
         "--cosine_stretch",
@@ -433,9 +433,12 @@ def main(args: argparse.Namespace) -> None:
     log(f"output frame: {args.output_frame}")
     if args.init_ba == "sinkhorn":
         s = settings.sinkhorn
-        centers = ",".join(f"{a:g}" for a in s.off_axis_centers_deg) or "none"
+        if s.off_axis_centers_deg is None:
+            centers = f"every tilt from -{s.max_center_deg:g} to {s.max_center_deg:g} deg"
+        else:
+            centers = ",".join(f"{a:g}" for a in (0.0, *s.off_axis_centers_deg)) + " deg"
         log(
-            f"initialization: sinkhorn (tilt windows +-{s.short_tilts_deg:g} deg around 0 and {centers}; "
+            f"initialization: sinkhorn (tilt windows +-{s.short_tilts_deg:g} deg around {centers}; "
             f"cosine stretch {'on' if s.cosine_stretch else 'off'})"
         )
     for note in settings_notes:
