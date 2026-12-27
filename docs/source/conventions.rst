@@ -77,11 +77,11 @@ Bundle adjustment
 -----------------
 
 ``joint_optimize`` initializes particles with MLESAC and then refines the particles and the per-tilt shifts
-together. The default loss (``--ba_loss evidence``) scores each particle in each tilt by the evidence of all
-picks within the match distance, using a pick localization scale ``sigma`` estimated per tilt series
+together. The default loss (``--ba_loss nearest``) is the distance from each projected particle to its nearest pick
+within ``--search_radius``. ``--ba_loss evidence`` instead scores each particle in each tilt by the evidence of all
+picks within that radius, using a pick localization scale ``sigma`` estimated per tilt series
 (``--ba_sigma auto``, bounded to 1.5-6 px with a fallback to 2.5 px; the value used is in ``run_status.json``
-under ``ba.noise_model`` and in ``summary.json``). ``--ba_loss nearest`` restores the previous loss (nearest pick
-only).
+under ``ba.noise_model`` and in ``summary.json``).
 
 ``--iter N`` runs N passes, each re-initializing on the previous pass's refined alignment; it helps on poorly
 aligned tilt series (``--iter 3``). Every pass maps the picks into the frame of the current alignment: picks on

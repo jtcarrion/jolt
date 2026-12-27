@@ -87,10 +87,9 @@ def add_args(parser: argparse.ArgumentParser | None = None) -> argparse.Argument
     optimization.add_argument(
         "--ba_loss",
         choices=["evidence", "nearest"],
-        default="evidence",
-        help="bundle-adjustment loss: evidence = MLESAC's mixture evidence summed over the picks within "
-        "--search_radius (smooth, no match switching; the default); nearest = Huber loss on the nearest pick "
-        "(the behavior before the evidence loss)",
+        default="nearest",
+        help="bundle-adjustment loss: nearest = distance from each projected particle to its nearest pick (default); "
+        "evidence = mixture likelihood over all picks within --search_radius",
     )
     optimization.add_argument(
         "--ba_sigma",

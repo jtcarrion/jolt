@@ -19,6 +19,8 @@ Changes in each JOLT release. Details are in the pull requests linked from each 
 - `jolt import --xml_path` now also takes the alignment from those XMLs (it used to locate them only).
 - `joint_optimize --search_radius` (12 px) replaces `--mlesac_search_radius`, `--match_distance` and
   `--fom_search_radius`; the figure of merit now uses 12 px instead of 10.
+- `joint_optimize` now refines against the nearest pick by default (`--ba_loss nearest`); `--ba_loss evidence` selects
+  the mixture loss.
 - New `finetune` defaults for better recall (12 x 1000 steps, 64 units, learning rate 2e-4), and training
   is faster on densely labeled data.
 

@@ -51,6 +51,28 @@ def jolt(*args):
     return result
 
 
+def test_evidence_loss_records_its_noise_model(tmp_path):
+    make_project(tmp_path / "warp")
+    project = tmp_path / "project"
+    jolt(
+        "import",
+        "--warp_dir",
+        tmp_path / "warp",
+        "--project_dir",
+        project,
+        "--tomo_dims_xyz",
+        ",".join(map(str, TOMO_XYZ)),
+        "--picks_2d",
+        "warp_tiltseries/tiltstack/{ts}/{ts}_picks.star",
+    )
+    jolt("joint_optimize", project, "--gpus", "cpu", "--ba_loss", "evidence")
+    ba = json.loads((project / "joint_optimize" / "TS_1" / "run_status.json").read_text())["ba"]
+    noise = ba["noise_model"]
+    assert ba["status"] == "ok" and ba["loss"] == "evidence" and ba["sigma_px"] == noise["sigma_px"]
+    # on these clean synthetic picks the estimate is below the lower bound, so the fallback is used and recorded
+    assert noise["sigma_source"] == "auto" and noise["fallback"] is True and noise["sigma_raw_px"] < 1.5
+
+
 def test_import_joint_optimize_filter(tmp_path):
     true_center = make_project(tmp_path / "warp")
     project = tmp_path / "project"
@@ -65,7 +87,7 @@ def test_import_joint_optimize_filter(tmp_path):
         "--picks_2d",
         "warp_tiltseries/tiltstack/{ts}/{ts}_picks.star",
     )
-    jolt("joint_optimize", project, "--gpus", "cpu")  # default output frame: warp
+    jolt("joint_optimize", project, "--gpus", "cpu")  # defaults: warp output frame, nearest-pick loss
     jolt("joint_optimize", project, "--gpus", "cpu", "--output_frame", "teamtomo", "--output_dir", project / "tt")
 
     # Expected positions in JOLT's own corner frame (STAR, y down).
@@ -84,11 +106,7 @@ def test_import_joint_optimize_filter(tmp_path):
         status = json.loads((out / "run_status.json").read_text())
         assert status["ba"]["status"] == "ok"
         assert status["output_frame"]["name"] == frame
-        # the evidence loss records its noise model; on these clean synthetic picks the estimate is below the
-        # lower bound, so the fallback value is used and recorded as such
-        noise = status["ba"]["noise_model"]
-        assert status["ba"]["loss"] == "evidence" and status["ba"]["sigma_px"] == noise["sigma_px"]
-        assert noise["sigma_source"] == "auto" and noise["fallback"] is True and noise["sigma_raw_px"] < 1.5
+        assert status["ba"]["loss"] == "nearest" and status["ba"]["noise_model"] is None
         particles = starfile.read(out / "TS_1_particles.star")
         xyz = particles[["rlnCoordinateX", "rlnCoordinateY", "rlnCoordinateZ"]].to_numpy(float)
         d, _ = cKDTree(truth).query(xyz)
